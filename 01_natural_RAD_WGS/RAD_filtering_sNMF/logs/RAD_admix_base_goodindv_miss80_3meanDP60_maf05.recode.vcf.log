@@ -1,0 +1,23 @@
+
+VCFtools - 0.1.16
+(C) Adam Auton and Anthony Marcketta 2009
+
+Parameters as interpreted:
+	--vcf RAD_admix_base_goodindv.recode.vcf
+	--recode-INFO-all
+	--maf 0.05
+	--max-meanDP 60
+	--minDP 3
+	--min-meanDP 3
+	--max-missing 0.8
+	--out RAD_admix_base_goodindv_miss80_3meanDP60_maf05.recode.vcf
+	--recode
+
+Warning: Expected at least 2 parts in INFO entry: ID=SGB,Number=1,Type=Float,Description="Segregation based metric, http://samtools.github.io/bcftools/rd-SegBias.pdf">
+Warning: Expected at least 2 parts in INFO entry: ID=AC,Number=A,Type=Integer,Description="Allele count in genotypes for each ALT allele, in the same order as listed">
+Warning: Expected at least 2 parts in INFO entry: ID=DP4,Number=4,Type=Integer,Description="Number of high-quality ref-forward , ref-reverse, alt-forward and alt-reverse bases">
+Warning: Expected at least 2 parts in INFO entry: ID=DP4,Number=4,Type=Integer,Description="Number of high-quality ref-forward , ref-reverse, alt-forward and alt-reverse bases">
+After filtering, kept 270 out of 270 Individuals
+Outputting VCF file...
+After filtering, kept 56749 out of a possible 253556 Sites
+Run Time = 28.00 seconds

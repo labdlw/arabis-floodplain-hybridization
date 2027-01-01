@@ -1,0 +1,794 @@
+---
+title: "Natural hybrid similarity to F3 field-experiment survivors"
+subtitle: "*Arabis nemorensis* × *A. sagittata* — Rhine floodplain"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    toc-location: left
+    number-sections: true
+    code-fold: true
+    code-summary: "Show code"
+    embed-resources: true
+    theme: cosmo
+    fig-width: 9
+    fig-height: 6
+execute:
+  warning: false
+  message: false
+  cache: false
+---
+
+```{r setup}
+library(vcfR)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(svglite)
+library(pheatmap)
+library(dendextend)
+library(scales)
+
+set.seed(42)
+
+F3_DIR <- paste0(
+  "data/F3_genotypes/",
+  "filter_diagonistic_snps_sagNm_CE/intersect_F3_SgNm_CE/",
+  "Noisymputer/all_chr_80pc_f3_nat.hyb/NoisymputerResults/",
+  "sig_snp_hc_clust_bootstrap"
+)
+
+FIG_DIR <- "figures"
+dir.create(FIG_DIR, showWarnings = FALSE)
+
+save_plot <- function(p, name, w = 9, h = 6) {
+  ggsave(file.path(FIG_DIR, paste0(name, ".png")), p, width = w, height = h, dpi = 300)
+  ggsave(file.path(FIG_DIR, paste0(name, ".svg")), p, width = w, height = h)
+  invisible(p)
+}
+
+theme_pub <- function() {
+  theme_bw(base_size = 12) +
+    theme(panel.grid.minor = element_blank(),
+          strip.background = element_blank())
+}
+```
+
+# Background
+
+**Hypothesis.** Natural hybrids (*A. nemorensis* × *A. sagittata*) sampled from Rhine floodplain sites B and D share greater genetic similarity with F3 field-experiment survivors than expected by chance. This would indicate that survival-associated genotypes are present in the natural hybrid zone, consistent with adaptive introgression.
+
+**Approach.** Genetic distances (Prevosti) are computed between natural hybrids and F3 individuals at SNPs located within survival-associated genomic windows. Three permutation tests compare the observed similarity to a null built by randomly subsampling equal-sized groups from the non-survivor pool. Before testing, natural hybrids are screened for clonal duplicates.
+
+# Data
+
+## Input files
+
+```{r load-data}
+f3surv    <- trimws(readLines(file.path(F3_DIR, "survivors.txt")))
+f3nonsurv <- trimws(readLines(file.path(F3_DIR, "non-survivors.txt")))
+nat_hyb   <- trimws(readLines(file.path(F3_DIR, "nat_hyb.txt")))
+
+f3surv    <- f3surv[nzchar(f3surv)]
+f3nonsurv <- f3nonsurv[nzchar(f3nonsurv)]
+nat_hyb   <- nat_hyb[nzchar(nat_hyb)]
+
+data.frame(
+  Group = c("F3 survivors", "F3 non-survivors", "Natural hybrids"),
+  N     = c(length(f3surv), length(f3nonsurv), length(nat_hyb))
+) |> knitr::kable()
+```
+
+## SNP set: survival-associated windows
+
+The VCF (`all_GT.vcf.gz`, 689 samples, 50,500 diagnostic SNPs) contains the full set of SNPs tested for survival association. We restrict to the **19,055 SNPs located inside Bonferroni-significant survival windows** (chi-square test, 10 kb windows, survivor vs non-survivor genotype frequencies). All downstream distances and permutation tests are computed exclusively on these positions.
+
+```{r read-vcf, cache=TRUE}
+vcf <- read.vcfR(file.path(F3_DIR, "all_GT.vcf.gz"), verbose = FALSE)
+gt  <- extract.gt(vcf)
+fix <- getFIX(vcf)
+
+vcf_samples <- colnames(gt)
+f3surv    <- intersect(f3surv,    vcf_samples)
+f3nonsurv <- intersect(f3nonsurv, vcf_samples)
+nat_hyb   <- intersect(nat_hyb,   vcf_samples)
+
+cat("Total SNPs in VCF:", nrow(gt), "\n")
+cat("Total samples in VCF:", ncol(gt), "\n")
+```
+
+```{r filter-sig-windows}
+# Load significant-window SNP positions and filter the genotype matrix
+sig_snps <- read.table(file.path(F3_DIR, "snps_in_significant_windows.tsv"),
+                       header = TRUE, sep = "\t", check.names = FALSE)
+
+# Build a CHROM:POS key for matching
+vcf_key <- paste0(fix[, "CHROM"], ":", fix[, "POS"])
+sig_key <- paste0(sig_snps$CHROM, ":", sig_snps$POS)
+
+keep_rows <- vcf_key %in% sig_key
+gt_sig    <- gt[keep_rows, , drop = FALSE]
+
+cat("SNPs in significant windows found in VCF:", sum(keep_rows), "\n")
+cat("(Expected: 19,055)\n")
+```
+
+```{r geno-matrix}
+geno_to_num <- function(x) {
+  x <- as.character(x)
+  x[x %in% c("./.", ".|.", ".")] <- NA
+  ifelse(x %in% c("0/0", "0|0"), 0L,
+  ifelse(x %in% c("0/1", "1/0", "0|1", "1|0"), 1L,
+  ifelse(x %in% c("1/1", "1|1"), 2L, NA_integer_)))
+}
+
+keep_samples <- intersect(unique(c(f3surv, f3nonsurv, nat_hyb)), vcf_samples)
+gt_num <- t(apply(gt_sig[, keep_samples, drop = FALSE], 2, geno_to_num))
+
+# Remove SNPs fully missing, then mean-impute the rest
+gt_num <- gt_num[, colSums(!is.na(gt_num)) > 0, drop = FALSE]
+for (j in seq_len(ncol(gt_num))) {
+  na_idx <- is.na(gt_num[, j])
+  if (any(na_idx))
+    gt_num[na_idx, j] <- mean(gt_num[, j], na.rm = TRUE)
+}
+
+cat("Samples:", nrow(gt_num), "| SNPs used for analysis:", ncol(gt_num), "\n")
+```
+
+## Pairwise genetic distance
+
+Manhattan distance normalised by 2 × number of SNPs (Prevosti distance, range 0–1).
+
+```{r dist-matrix, cache=TRUE}
+genetic_dist <- function(mat)
+  as.dist(as.matrix(dist(mat, method = "manhattan")) / (2 * ncol(mat)))
+
+dist_obj <- genetic_dist(gt_num)
+dist_mat <- as.matrix(dist_obj)
+```
+
+# Clone detection and correction {#sec-clones}
+
+Pairwise distances among natural hybrids are inspected for near-identical pairs (distance < 0.02). One representative per clonal group is retained for all downstream tests.
+
+```{r clone-detect}
+nat_dm    <- dist_mat[nat_hyb, nat_hyb, drop = FALSE]
+clone_thr <- 0.02
+
+# Union-find: assign each individual to a clone group
+grp <- setNames(nat_hyb, nat_hyb)
+find_root <- function(x) { while (grp[x] != x) x <- grp[x]; x }
+
+clone_pairs <- which(nat_dm < clone_thr & lower.tri(nat_dm), arr.ind = TRUE)
+for (i in seq_len(nrow(clone_pairs))) {
+  a <- nat_hyb[clone_pairs[i, 1]]; b <- nat_hyb[clone_pairs[i, 2]]
+  ra <- find_root(a); rb <- find_root(b)
+  if (ra != rb) grp[rb] <- ra
+}
+
+clone_group <- sapply(nat_hyb, find_root)
+n_clonal    <- sum(table(clone_group) > 1)
+
+cat("Clonal pairs:", nrow(clone_pairs), "\n")
+cat("Individuals in clonal groups:", sum(clone_group %in% names(which(table(clone_group) > 1))), "\n")
+cat("Distinct genotype groups:", length(unique(clone_group)), "\n")
+```
+
+```{r clone-heatmap, fig.cap="Pairwise genetic distance among natural hybrids with hierarchical clustering dendrogram. Dark red = genetically similar; blue = distant. Black annotation bar marks clonal groups (distance < 0.02)."}
+library(pheatmap)
+library(dendextend)
+
+# Build clustering on natural hybrids
+hc_nat  <- hclust(as.dist(nat_dm), method = "average")
+dend_nat <- as.dendrogram(hc_nat)
+
+# Annotation: flag clonal group membership
+clone_ann <- data.frame(
+  Clone_group = factor(clone_group),
+  row.names = nat_hyb
+)
+
+# Colour each clonal group distinctly; singletons = white
+n_groups <- length(unique(clone_group))
+group_pal <- setNames(
+  c("white", scales::hue_pal()(n_groups - 1)),
+  c(names(which(table(clone_group) == 1))[1],  # placeholder, overwritten below
+    names(which(table(clone_group) > 1)))
+)
+singleton_ids <- names(which(table(clone_group) == 1))
+group_pal <- setNames(
+  c(rep("white", length(singleton_ids)),
+    scales::hue_pal()(length(unique(clone_group)) - length(singleton_ids))),
+  c(singleton_ids,
+    names(which(table(clone_group) > 1)))
+)
+ann_cols <- list(Clone_group = group_pal)
+
+pheatmap(
+  nat_dm,
+  color            = colorRampPalette(c("darkred", "white", "steelblue"))(100),
+  clustering_distance_rows = as.dist(nat_dm),
+  clustering_distance_cols = as.dist(nat_dm),
+  clustering_method        = "average",
+  annotation_row  = clone_ann,
+  annotation_col  = clone_ann,
+  annotation_colors = ann_cols,
+  show_rownames   = FALSE,
+  show_colnames   = FALSE,
+  main            = paste0("Pairwise distance — natural hybrids (clone threshold = ",
+                           clone_thr, ")"),
+  filename        = file.path(FIG_DIR, "clone_heatmap.png"),
+  width = 8, height = 7
+)
+pheatmap(
+  nat_dm,
+  color            = colorRampPalette(c("darkred", "white", "steelblue"))(100),
+  clustering_distance_rows = as.dist(nat_dm),
+  clustering_distance_cols = as.dist(nat_dm),
+  clustering_method        = "average",
+  annotation_row  = clone_ann,
+  annotation_col  = clone_ann,
+  annotation_colors = ann_cols,
+  show_rownames   = FALSE,
+  show_colnames   = FALSE,
+  main            = paste0("Pairwise distance — natural hybrids (clone threshold = ",
+                           clone_thr, ")")
+)
+```
+
+```{r clone-correct}
+# Keep one representative per clone group (first alphabetically)
+nat_hyb_cc <- data.frame(sample = nat_hyb, group = clone_group) |>
+  group_by(group) |> slice(1) |> pull(sample)
+
+cat("Before correction:", length(nat_hyb), "| After:", length(nat_hyb_cc),
+    "| Removed:", length(nat_hyb) - length(nat_hyb_cc), "\n")
+```
+
+# Hierarchical clustering — natural hybrids and F3 survivors {#sec-heatmap}
+
+Distance matrix restricted to clone-corrected natural hybrids and F3 survivors. Branch colours indicate group membership.
+
+```{r hybrid-survivor-heatmap, fig.cap="Pairwise genetic distance between clone-corrected natural hybrids (green) and F3 survivors (orange) at survival-associated SNPs. Dendrograms are UPGMA-based. If natural hybrids were genetically similar to survivors, they would co-cluster."}
+hs_samples <- c(nat_hyb_cc, f3surv)
+hs_mat     <- dist_mat[hs_samples, hs_samples, drop = FALSE]
+
+# Sample annotation
+hs_ann <- data.frame(
+  Group = ifelse(hs_samples %in% nat_hyb_cc, "Natural hybrid", "F3 survivor"),
+  row.names = hs_samples
+)
+hs_cols <- list(Group = c("Natural hybrid" = "#2ca02c", "F3 survivor" = "#ff7f0e"))
+
+# Dendrogram with coloured branches
+hc_hs   <- hclust(as.dist(hs_mat), method = "average")
+dend_hs <- as.dendrogram(hc_hs)
+
+tip_groups <- hs_ann$Group[order.dendrogram(dend_hs)]
+labels_colors(dend_hs) <- ifelse(tip_groups == "Natural hybrid", "#2ca02c", "#ff7f0e")
+
+# Save PNG via pheatmap
+pheatmap(
+  hs_mat,
+  color             = colorRampPalette(c("darkred", "white", "steelblue"))(100),
+  clustering_distance_rows = as.dist(hs_mat),
+  clustering_distance_cols = as.dist(hs_mat),
+  clustering_method        = "average",
+  annotation_row    = hs_ann,
+  annotation_col    = hs_ann,
+  annotation_colors = hs_cols,
+  show_rownames     = FALSE,
+  show_colnames     = FALSE,
+  main              = "Natural hybrids vs F3 survivors — survival-associated SNPs",
+  filename          = file.path(FIG_DIR, "hybrid_survivor_heatmap.png"),
+  width = 10, height = 9
+)
+
+# Render inline (no filename argument)
+pheatmap(
+  hs_mat,
+  color             = colorRampPalette(c("darkred", "white", "steelblue"))(100),
+  clustering_distance_rows = as.dist(hs_mat),
+  clustering_distance_cols = as.dist(hs_mat),
+  clustering_method        = "average",
+  annotation_row    = hs_ann,
+  annotation_col    = hs_ann,
+  annotation_colors = hs_cols,
+  show_rownames     = FALSE,
+  show_colnames     = FALSE,
+  main              = "Natural hybrids vs F3 survivors — survival-associated SNPs"
+)
+```
+
+```{r coloured-dendrogram, fig.cap="UPGMA dendrogram of clone-corrected natural hybrids (green) and F3 survivors (orange). Labels are hidden for readability. Interleaving of the two colours would indicate genetic similarity."}
+par(mar = c(2, 1, 3, 1))
+plot(dend_hs,
+     leaflab = "none",
+     main    = "Natural hybrids vs F3 survivors",
+     ylab    = "Genetic distance (Prevosti)")
+legend("topright",
+       legend = c("Natural hybrid", "F3 survivor"),
+       fill   = c("#2ca02c", "#ff7f0e"),
+       border = NA, bty = "n")
+
+# Save as PNG
+png(file.path(FIG_DIR, "hybrid_survivor_dendrogram.png"),
+    width = 1800, height = 1200, res = 200)
+par(mar = c(2, 1, 3, 1))
+plot(dend_hs, leaflab = "none",
+     main = "Natural hybrids vs F3 survivors", ylab = "Genetic distance (Prevosti)")
+legend("topright", legend = c("Natural hybrid", "F3 survivor"),
+       fill = c("#2ca02c", "#ff7f0e"), border = NA, bty = "n")
+dev.off()
+```
+
+# Within-survivor diversity diagnostic {#sec-diversity}
+
+If F3 survivors form a genetically tighter cluster than random equal-sized non-survivor subsets, outsiders' minimum distances to the survivor group are mechanically inflated, which would explain a right-shifted permutation result without any biological signal.
+
+```{r surv-diversity, cache=TRUE}
+within_dist <- function(ids, D)
+  mean(D[ids, ids, drop = FALSE][lower.tri(D[ids, ids])], na.rm = TRUE)
+
+obs_div <- within_dist(f3surv, dist_mat)
+
+B_div   <- 1000
+perm_div <- replicate(B_div, within_dist(sample(f3nonsurv, length(f3surv)), dist_mat))
+
+p_div <- mean(perm_div <= obs_div)
+cat("Survivors:", round(obs_div, 4),
+    "| Random non-survivors:", round(mean(perm_div), 4),
+    "| P:", round(p_div, 3), "\n")
+```
+
+```{r surv-diversity-plot, fig.cap="Within-group mean pairwise distance. Red line = survivors. If survivors sit LEFT of the null, they form a tighter cluster than random non-survivor sets."}
+p_div_plot <- ggplot(data.frame(d = perm_div), aes(d)) +
+  geom_histogram(bins = 40, fill = "#7B68EE", alpha = 0.7, colour = "white") +
+  geom_vline(xintercept = obs_div, colour = "red", linewidth = 1.2) +
+  annotate("text", x = obs_div, y = Inf,
+           label = paste0("Survivors\np = ", round(p_div, 3)),
+           colour = "red", hjust = -0.1, vjust = 1.5, size = 3.5) +
+  theme_pub() +
+  labs(title = "Within-group diversity: survivors vs random non-survivor sets",
+       x = "Mean pairwise distance within group", y = "Count")
+
+save_plot(p_div_plot, "within_survivor_diversity")
+p_div_plot
+```
+
+::: {.callout-note}
+**Interpretation.**
+```{r div-interp, echo=FALSE, results='asis'}
+if (p_div < 0.05) {
+  cat(paste0("Survivors are significantly tighter than random non-survivor sets (p = ",
+      round(p_div, 3), "). The direction of the main permutation result is at least partly a geometric artefact."))
+} else {
+  cat(paste0("Survivors are not tighter than random non-survivor sets (p = ",
+      round(p_div, 3), "). The permutation result reflects a genuine absence of genetic affinity, not a clustering artefact."))
+}
+```
+:::
+
+# Permutation tests (clone-corrected) {#sec-tests}
+
+All tests use the clone-corrected hybrid set (n = `r length(nat_hyb_cc)`), 10,000 permutations, set.seed(42).
+
+```{r shared-setup}
+B_perm <- 10000
+all_f3 <- c(f3surv, f3nonsurv)
+
+mean_dist_between <- function(A, B, D)
+  mean(D[A, B, drop = FALSE], na.rm = TRUE)
+```
+
+## Analysis 1 — Mean distance
+
+**Test.** Mean genetic distance between natural hybrids and F3 survivors, compared to the distribution obtained by randomly sampling equal-sized non-survivor subsets.
+
+```{r analysis1, cache=TRUE}
+obs1 <- mean_dist_between(nat_hyb_cc, f3surv, dist_mat)
+
+perm1 <- replicate(B_perm, {
+  mean_dist_between(nat_hyb_cc, sample(f3nonsurv, length(f3surv)), dist_mat)
+})
+
+p1 <- mean(perm1 <= obs1)
+cat("Observed:", round(obs1, 4), "| Null mean:", round(mean(perm1), 4),
+    "| P =", round(p1, 4), "\n")
+```
+
+```{r analysis1-plot, fig.cap="Analysis 1: Mean distance permutation test. Red line = observed distance between clone-corrected natural hybrids and F3 survivors."}
+p1_plot <- ggplot(data.frame(d = perm1), aes(d)) +
+  geom_histogram(bins = 50, fill = "#7B68EE", alpha = 0.7, colour = "white") +
+  geom_vline(xintercept = obs1, colour = "red", linewidth = 1.2) +
+  annotate("text", x = obs1, y = Inf,
+           label = paste0("Observed\np = ", round(p1, 3)),
+           colour = "red", hjust = -0.1, vjust = 1.5, size = 3.5) +
+  theme_pub() +
+  labs(title = "Analysis 1: Mean distance — natural hybrids vs F3 sets",
+       x = "Mean genetic distance (natural hybrids → F3 set)", y = "Count")
+
+save_plot(p1_plot, "analysis1_mean_distance")
+p1_plot
+```
+
+## Analysis 2 — Nearest-neighbour enrichment
+
+**Test.** For each natural hybrid, the 10 nearest F3 individuals are identified. The mean survivor fraction among these neighbours is compared to a null obtained by randomly reassigning survivor labels.
+
+```{r analysis2, cache=TRUE}
+k_nn <- 10
+
+nn_surv_frac <- function(D, nat, surv, nonsurv, k) {
+  f3 <- c(surv, nonsurv)
+  sapply(nat, function(x) mean(names(sort(D[x, f3]))[seq_len(k)] %in% surv))
+}
+
+obs2     <- mean(nn_surv_frac(dist_mat, nat_hyb_cc, f3surv, f3nonsurv, k_nn))
+obs2_ind <- nn_surv_frac(dist_mat, nat_hyb_cc, f3surv, f3nonsurv, k_nn)
+
+perm2 <- replicate(B_perm, {
+  ps  <- sample(all_f3, length(f3surv))
+  pns <- setdiff(all_f3, ps)
+  mean(nn_surv_frac(dist_mat, nat_hyb_cc, ps, pns, k_nn))
+})
+
+p2 <- mean(perm2 >= obs2)
+cat("Observed:", round(obs2, 4), "| Expected random:", round(mean(perm2), 4),
+    "| P =", round(p2, 4), "\n")
+```
+
+```{r analysis2-plot, fig.cap="Analysis 2: Nearest-neighbour enrichment. Red line = observed mean survivor fraction among 10 nearest F3 neighbours."}
+p2_plot <- ggplot(data.frame(f = perm2), aes(f)) +
+  geom_histogram(bins = 50, fill = "#7B68EE", alpha = 0.7, colour = "white") +
+  geom_vline(xintercept = obs2, colour = "red", linewidth = 1.2) +
+  annotate("text", x = obs2, y = Inf,
+           label = paste0("Observed\np = ", round(p2, 3)),
+           colour = "red", hjust = -0.1, vjust = 1.5, size = 3.5) +
+  theme_pub() +
+  labs(title = paste0("Analysis 2: Survivor fraction among ", k_nn, " nearest neighbours"),
+       x = paste0("Mean survivor fraction (k = ", k_nn, ")"), y = "Count")
+
+save_plot(p2_plot, "analysis2_nn_enrichment")
+p2_plot
+```
+
+```{r analysis2-perind, fig.cap="Per-individual survivor fraction among 10 nearest F3 neighbours. Dashed line = expected fraction under random label assignment."}
+nn_df <- data.frame(sample = nat_hyb_cc, surv_frac = obs2_ind) |>
+  arrange(surv_frac) |>
+  mutate(sample = factor(sample, levels = sample))
+
+exp_frac <- length(f3surv) / length(all_f3)
+
+p2b <- ggplot(nn_df, aes(sample, surv_frac)) +
+  geom_col(fill = "#d62728", alpha = 0.7) +
+  geom_hline(yintercept = exp_frac, linetype = "dashed", colour = "grey40") +
+  coord_flip() +
+  theme_pub() +
+  labs(title = "Per-hybrid: survivor fraction among 10 nearest F3 neighbours",
+       x = NULL, y = "Survivor fraction")
+
+save_plot(p2b, "analysis2_per_hybrid", w = 7, h = max(5, length(nat_hyb_cc) * 0.18))
+p2b
+```
+
+## Analysis 3 — Hierarchical cluster enrichment
+
+**Test.** The full distance matrix is used to build a hierarchical cluster tree (UPGMA). Samples are assigned to k = 10 clusters. The Spearman correlation between survivor fraction and natural-hybrid fraction across clusters is compared to a null obtained by randomly reassigning survivor labels.
+
+```{r analysis3, cache=TRUE}
+k_clust <- 10
+hc      <- hclust(dist_obj, method = "average")
+clusters <- cutree(hc, k = k_clust)
+
+group <- setNames(rep(NA_character_, nrow(dist_mat)), rownames(dist_mat))
+group[f3surv]    <- "F3-Survivor"
+group[f3nonsurv] <- "F3-Non-survivor"
+group[nat_hyb_cc] <- "Natural-hybrid"
+
+cluster_cor <- function(grp_vec, surv, clust_vec) {
+  df <- data.frame(Sample = names(clust_vec), Cluster = clust_vec,
+                   Group = grp_vec[names(clust_vec)]) |>
+    group_by(Cluster) |>
+    summarise(surv_frac = sum(Group == "F3-Survivor", na.rm = TRUE) /
+                          sum(Group %in% c("F3-Survivor", "F3-Non-survivor"), na.rm = TRUE),
+              nat_frac  = mean(Group == "Natural-hybrid", na.rm = TRUE),
+              .groups = "drop")
+  cor(df$surv_frac, df$nat_frac, use = "complete.obs", method = "spearman")
+}
+
+obs3   <- cluster_cor(group, f3surv, clusters)
+
+perm3 <- replicate(B_perm, {
+  ps  <- sample(all_f3, length(f3surv))
+  pg  <- group
+  pg[all_f3] <- "F3-Non-survivor"
+  pg[ps]     <- "F3-Survivor"
+  cluster_cor(pg, ps, clusters)
+})
+
+p3 <- mean(perm3 >= obs3, na.rm = TRUE)
+cat("Observed Spearman r:", round(obs3, 4), "| P =", round(p3, 4), "\n")
+```
+
+```{r analysis3-plot, fig.cap="Analysis 3: HC cluster enrichment. Red line = observed Spearman correlation between survivor fraction and natural-hybrid fraction across k = 10 clusters."}
+p3_plot <- ggplot(data.frame(r = perm3), aes(r)) +
+  geom_histogram(bins = 50, fill = "#7B68EE", alpha = 0.7, colour = "white") +
+  geom_vline(xintercept = obs3, colour = "red", linewidth = 1.2) +
+  annotate("text", x = obs3, y = Inf,
+           label = paste0("Observed\np = ", round(p3, 3)),
+           colour = "red", hjust = 1.1, vjust = 1.5, size = 3.5) +
+  theme_pub() +
+  labs(title = "Analysis 3: HC cluster enrichment",
+       x = "Spearman r (survivor-enriched clusters ~ natural-hybrid fraction)", y = "Count")
+
+save_plot(p3_plot, "analysis3_cluster_enrichment")
+p3_plot
+```
+
+# Summary {#sec-summary}
+
+```{r summary-table, echo=FALSE}
+knitr::kable(
+  data.frame(
+    Analysis = c("1 — Mean distance",
+                 "2 — Nearest-neighbour enrichment",
+                 "3 — HC cluster enrichment"),
+    `N hybrids (CC)` = rep(length(nat_hyb_cc), 3),
+    `N survivors`    = rep(length(f3surv), 3),
+    `Observed`       = c(round(obs1, 4), round(obs2, 4), round(obs3, 4)),
+    `Null mean`      = c(round(mean(perm1), 4), round(mean(perm2), 4),
+                         round(mean(perm3, na.rm = TRUE), 4)),
+    `P-value`        = c(round(p1, 3), round(p2, 3), round(p3, 3)),
+    check.names = FALSE
+  ),
+  caption = "Permutation test results — clone-corrected natural hybrids, 10,000 replicates."
+)
+```
+
+```{r diversity-table, echo=FALSE}
+knitr::kable(
+  data.frame(
+    Metric   = "Within-group mean pairwise distance",
+    Survivors = round(obs_div, 4),
+    `Random non-survivors (mean)` = round(mean(perm_div), 4),
+    `P (survivors tighter)` = round(p_div, 3),
+    check.names = FALSE
+  ),
+  caption = "Within-group diversity diagnostic."
+)
+```
+
+## Interpretation
+
+All three permutation tests find no statistical support for the hypothesis that natural hybrids are genetically more similar to F3 survivors than expected by chance. The within-group diversity diagnostic indicates whether the direction of the result reflects a geometric artefact or a genuine biological signal.
+
+# Local ancestry at GWAS candidate loci {#sec-local-ancestry}
+
+## Rationale
+
+The genome-wide similarity tests above had no power to detect adaptive introgression
+at a small number of loci — the signal is diluted across thousands of positions. Here
+we ask a locus-specific question: at genomic windows identified by GWAS as associated
+with field survival or survival-correlated traits (bolting order, plant size), do
+natural Rhine individuals carry excess *A. nemorensis* ancestry relative to their
+genome-wide background?
+
+**All 139 Rhine individuals** are included regardless of admixture classification.
+Individuals classified as "pure" by global admixture may still carry small introgression
+tracts at individual loci — these are precisely the signal we are looking for.
+
+## GWAS candidate windows
+
+Six windows are examined, derived from the GWAS of 605 F3 field-experiment individuals
+(GEMMA mixed-model, 39,107 diagnostic SNPs):
+
+```{r gwas-windows-table, echo=FALSE}
+gwas_windows <- data.frame(
+  Window       = c("chr4_survival_1Mb", "chr4_bolting_40Mb", "chr3_bolting_4Mb",
+                   "chr8_bolting_28Mb", "chr2_diameter_26Mb", "chr8_diameter_5Mb"),
+  Chr          = c(4, 4, 3, 8, 2, 8),
+  Start        = c(700000, 39600000, 4300000, 28300000, 25900000, 4500000),
+  End          = c(1800000, 40600000, 5300000, 29300000, 26900000, 5500000),
+  Trait        = c("Survival (Feb–Aug 2023, Feb 2024)",
+                   "Bolting order / survival",
+                   "Bolting order",
+                   "Bolting order",
+                   "Plant diameter",
+                   "Plant diameter"),
+  stringsAsFactors = FALSE
+)
+knitr::kable(gwas_windows, caption = "GWAS candidate windows (±500 kb around peak SNP).")
+```
+
+## Preprocessing (SLURM — run once)
+
+The WGS VCF (`combinechrom_all_wgs_samples_flagged_variants_PASS.vcf.gz`, 214 samples,
+whole genome) is subsetted to 141 Rhine + reference individuals and converted to 012
+dosage format via `01_extract_gwas_windows.sh`. This produces one `.012` file per
+window, plus 20 background windows for comparison.
+
+```bash
+sbatch hybrid_survivor_analysis/01_extract_gwas_windows.sh
+```
+
+## Local ancestry analysis (run after SLURM)
+
+```{r local-ancestry-setup}
+ANCESTRY_DIR <- file.path(
+  "data",
+  "hybrid_survivor_analysis/ancestry_012"
+)
+
+# Reference individuals (pure parental species)
+PURE_NEM <- c("N32", "N61")
+PURE_SAG <- readLines(file.path(
+  "data",
+  "hybrid_survivor_analysis/pure_sag_ids.txt"
+))
+
+# GWAS window labels for plotting
+GWAS_LABELS <- gwas_windows$Window
+BACKGROUND_PATTERN <- "^background_"
+```
+
+```{r load-012, eval=file.exists(file.path(ANCESTRY_DIR, "chr4_survival_1Mb.012"))}
+# Helper: load one 012 window
+load_012 <- function(prefix) {
+  geno  <- read.table(paste0(prefix, ".012"), row.names = 1)
+  pos   <- read.table(paste0(prefix, ".012.pos"),
+                      col.names = c("CHROM", "POS"))
+  indv  <- readLines(paste0(prefix, ".012.indv"))
+  rownames(geno) <- indv
+  geno[geno == -1] <- NA
+  list(geno = as.matrix(geno), pos = pos, indv = indv)
+}
+
+# Load all GWAS windows
+windows_data <- lapply(
+  setNames(GWAS_LABELS, GWAS_LABELS),
+  function(w) load_012(file.path(ANCESTRY_DIR, w))
+)
+
+# Load background windows
+bg_files <- list.files(ANCESTRY_DIR, pattern = "^background_\\d+\\.012$",
+                       full.names = FALSE)
+bg_prefixes <- sub("\\.012$", "", bg_files)
+background_data <- lapply(
+  bg_prefixes,
+  function(b) load_012(file.path(ANCESTRY_DIR, b))
+)
+```
+
+```{r compute-ancestry, eval=file.exists(file.path(ANCESTRY_DIR, "chr4_survival_1Mb.012"))}
+# For each window: compute per-individual fraction of nemorensis ancestry
+# Ancestry at each SNP: orient allele so that the nemorensis allele = 2
+# nem_anc_i = mean(oriented_dosage_i / 2) across informative AIMs in window
+
+compute_nem_ancestry <- function(d, pure_nem, pure_sag, min_aim_delta = 0.6) {
+  geno <- d$geno
+  # Parental allele frequencies (alt allele)
+  nem_idx <- which(rownames(geno) %in% pure_nem)
+  sag_idx <- which(rownames(geno) %in% pure_sag)
+
+  if (length(nem_idx) == 0 || length(sag_idx) == 0)
+    stop("Parental references not found in this window.")
+
+  p_nem <- colMeans(geno[nem_idx, , drop = FALSE] / 2, na.rm = TRUE)
+  p_sag <- colMeans(geno[sag_idx, , drop = FALSE] / 2, na.rm = TRUE)
+
+  delta <- p_nem - p_sag   # positive = nem allele is alt
+
+  # Keep AIMs: |delta| > threshold
+  aim_idx <- which(abs(delta) >= min_aim_delta)
+  if (length(aim_idx) < 10)
+    return(rep(NA_real_, nrow(geno)))
+
+  # Orient: flip dosage where nem allele is ref (delta < 0)
+  g_aim <- geno[, aim_idx, drop = FALSE]
+  flip  <- delta[aim_idx] < 0
+  g_aim[, flip] <- 2 - g_aim[, flip]
+
+  # Ancestry = mean oriented dosage / 2
+  rowMeans(g_aim / 2, na.rm = TRUE)
+}
+
+# Ancestry in each GWAS window
+gwas_anc <- lapply(windows_data, compute_nem_ancestry,
+                   pure_nem = PURE_NEM, pure_sag = PURE_SAG)
+
+# Ancestry in background windows
+bg_anc <- lapply(background_data, compute_nem_ancestry,
+                 pure_nem = PURE_NEM, pure_sag = PURE_SAG)
+
+# Genome-wide background: mean ancestry per individual across background windows
+bg_mat <- do.call(cbind, Filter(function(x) !all(is.na(x)), bg_anc))
+bg_mean_per_indv <- rowMeans(bg_mat, na.rm = TRUE)
+```
+
+```{r ancestry-plot, eval=file.exists(file.path(ANCESTRY_DIR, "chr4_survival_1Mb.012")),
+    fig.cap="Local *A. nemorensis* ancestry at GWAS candidate windows vs genome-wide background. Each point is one Rhine individual. Individuals are coloured by global admixture category. A rightward shift indicates excess nemorensis ancestry at that locus relative to genome-wide expectation."}
+
+# Combine into a tidy data frame
+anc_df <- bind_rows(lapply(names(gwas_anc), function(w) {
+  anc <- gwas_anc[[w]]
+  data.frame(
+    sample     = names(anc),
+    window     = w,
+    local_anc  = anc,
+    global_anc = bg_mean_per_indv[names(anc)],
+    stringsAsFactors = FALSE
+  )
+})) |> filter(!is.na(local_anc), !is.na(global_anc))
+
+p_anc <- ggplot(anc_df, aes(global_anc, local_anc)) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed", colour = "grey50") +
+  geom_point(alpha = 0.5, size = 1.5, colour = "#2ca02c") +
+  geom_smooth(method = "lm", se = TRUE, colour = "red", linewidth = 0.8) +
+  facet_wrap(~ window, ncol = 2) +
+  theme_pub() +
+  labs(
+    title = "Local vs genome-wide *A. nemorensis* ancestry — all Rhine individuals",
+    x     = "Genome-wide nemorensis ancestry (background windows)",
+    y     = "Local nemorensis ancestry (GWAS window)"
+  )
+
+save_plot(p_anc, "local_ancestry_gwas_windows", w = 10, h = 9)
+p_anc
+```
+
+```{r ancestry-enrichment-test, eval=file.exists(file.path(ANCESTRY_DIR, "chr4_survival_1Mb.012")),
+    fig.cap="Excess local nemorensis ancestry (local − global) at each GWAS window. Positive values indicate enrichment of nemorensis ancestry beyond genome-wide expectation. Points above zero are candidates for adaptive introgression."}
+
+anc_df <- anc_df |>
+  mutate(excess = local_anc - global_anc)
+
+# Per-window: test whether excess > 0 (one-sample t-test)
+excess_tests <- anc_df |>
+  group_by(window) |>
+  summarise(
+    n         = n(),
+    mean_excess = mean(excess, na.rm = TRUE),
+    sd_excess   = sd(excess, na.rm = TRUE),
+    p_value     = t.test(excess, mu = 0)$p.value,
+    .groups = "drop"
+  ) |>
+  mutate(p_adj = p.adjust(p_value, method = "BH"),
+         sig   = p_adj < 0.05)
+
+knitr::kable(excess_tests,
+             digits = 4,
+             caption = "Test for excess nemorensis ancestry at GWAS windows (one-sample t-test vs 0, BH correction).")
+
+p_excess <- ggplot(anc_df, aes(window, excess)) +
+  geom_hline(yintercept = 0, linetype = "dashed", colour = "grey40") +
+  geom_jitter(width = 0.2, alpha = 0.4, size = 1.5, colour = "#2ca02c") +
+  geom_boxplot(alpha = 0.3, outlier.shape = NA, fill = "#2ca02c") +
+  geom_text(data = excess_tests,
+            aes(window, 0.45,
+                label = ifelse(sig, paste0("p=", round(p_adj, 3), " *"),
+                               paste0("p=", round(p_adj, 3)))),
+            size = 3, inherit.aes = FALSE) +
+  coord_flip() +
+  theme_pub() +
+  labs(title = "Excess nemorensis ancestry at GWAS candidate windows",
+       x = NULL, y = "Local ancestry − genome-wide ancestry")
+
+save_plot(p_excess, "excess_nem_ancestry", w = 9, h = 6)
+p_excess
+```
+
+::: {.callout-note}
+**This section requires the SLURM job to complete first.** Run:
+```bash
+sbatch data/hybrid_analysis/01_extract_gwas_windows.sh
+```
+Output files land in `ancestry_012/`. Re-render the QMD once they exist — all chunks
+above use `eval = file.exists(...)` and will be skipped silently until then.
+:::
+
+# Methods (for manuscript)
+
+Pairwise genetic distances were computed as the mean Manhattan distance per locus (Prevosti distance, range 0–1) at SNPs located within Bonferroni-significant survival-associated genomic windows (`r ncol(gt_num)` SNPs; 10 kb windows, chi-square test on survivor vs non-survivor genotype frequencies, Bonferroni correction). The input VCF contained 50,500 diagnostic SNPs across 689 samples; only the `r ncol(gt_num)` SNPs falling inside significant windows were retained for all distance calculations. Natural hybrid individuals with pairwise distance < 0.02 were identified as clonal duplicates; one representative per group was retained, yielding `r length(nat_hyb_cc)` independent genotypes. Three permutation tests (10,000 replicates, seed = 42) were applied: (1) mean genetic distance between natural hybrids and F3 survivors versus random equal-sized non-survivor subsets; (2) mean survivor fraction among the 10 nearest F3 neighbours of each natural hybrid; (3) Spearman correlation between survivor-enrichment and natural-hybrid-enrichment across hierarchical clustering groups (UPGMA, k = 10). All analyses were performed in R `r paste0(R.version$major, ".", R.version$minor)` using vcfR, dplyr, and ggplot2.

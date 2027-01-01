@@ -1,0 +1,34 @@
+PLINK v1.90b6.21 64-bit (19 Oct 2020)
+Options in effect:
+  --allow-extra-chr
+  --double-id
+  --extract RAD_admix_base_goodindv.prune.in
+  --out RAD_admix_base_goodindv_pruned
+  --recode vcf bgz
+  --set-missing-var-ids @:#
+  --vcf RAD_admix_base_goodindv_miss80_3meanDP60_maf05.recode.vcf.recode.vcf
+
+Hostname: ramses4
+Working directory: data/radseq_data/processed_data_ref_genome_feb2025/bcftools_snp_calling/filtered_vcfs/filter_admixture_rad_only
+Start time: Wed Aug 20 14:04:08 2025
+
+Random number seed: 1755691448
+1547825 MB RAM detected; reserving 773912 MB for main workspace.
+--vcf: RAD_admix_base_goodindv_pruned-temporary.bed +
+RAD_admix_base_goodindv_pruned-temporary.bim +
+RAD_admix_base_goodindv_pruned-temporary.fam written.
+56749 variants loaded from .bim file.
+56749 missing IDs set.
+270 people (0 males, 0 females, 270 ambiguous) loaded from .fam.
+Ambiguous sex IDs written to RAD_admix_base_goodindv_pruned.nosex .
+--extract: 3512 variants remaining.
+Using up to 191 threads (change this with --threads).
+Before main variant filters, 270 founders and 0 nonfounders present.
+Calculating allele frequencies... done.
+Total genotyping rate is 0.934879.
+3512 variants and 270 people pass filters and QC.
+Note: No phenotypes present.
+Warning: Underscore(s) present in sample IDs.
+--recode vcf bgz to RAD_admix_base_goodindv_pruned.vcf.gz ... done.
+
+End time: Wed Aug 20 14:04:09 2025

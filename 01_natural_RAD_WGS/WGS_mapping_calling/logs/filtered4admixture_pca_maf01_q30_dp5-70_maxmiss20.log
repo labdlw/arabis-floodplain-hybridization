@@ -1,0 +1,31 @@
+PLINK v1.90b6.21 64-bit (19 Oct 2020)
+Options in effect:
+  --bfile data/WGS_data/processed_data_masked_genome/gatk/genotypegvcfs_all_wgs_samples/filtered4admixture/filtered_LD
+  --out data/WGS_data/processed_data_masked_genome/gatk/genotypegvcfs_all_wgs_samples/filtered4admixture/pca_maf01_q30_dp5-70_maxmiss20
+  --pca 20
+
+Hostname: ramses4
+Working directory: data/WGS_data/processed_data_masked_genome/gatk/genotypegvcfs_all_wgs_samples/filtered4admixture
+Start time: Fri Nov 14 16:25:50 2025
+
+Random number seed: 1763133950
+1547052 MB RAM detected; reserving 773526 MB for main workspace.
+2183937 variants loaded from .bim file.
+208 people (0 males, 0 females, 208 ambiguous) loaded from .fam.
+Ambiguous sex IDs written to
+data/WGS_data/processed_data_masked_genome/gatk/genotypegvcfs_all_wgs_samples/filtered4admixture/pca_maf01_q30_dp5-70_maxmiss20.nosex
+.
+Using up to 191 threads (change this with --threads).
+Before main variant filters, 208 founders and 0 nonfounders present.
+Calculating allele frequencies... done.
+Total genotyping rate is 0.974557.
+2183937 variants and 208 people pass filters and QC.
+Note: No phenotypes present.
+Relationship matrix calculation complete.
+--pca: Results saved to
+data/WGS_data/processed_data_masked_genome/gatk/genotypegvcfs_all_wgs_samples/filtered4admixture/pca_maf01_q30_dp5-70_maxmiss20.eigenval
+and
+data/WGS_data/processed_data_masked_genome/gatk/genotypegvcfs_all_wgs_samples/filtered4admixture/pca_maf01_q30_dp5-70_maxmiss20.eigenvec
+.
+
+End time: Fri Nov 14 16:25:58 2025

@@ -1,0 +1,42 @@
+PLINK v1.90b6.21 64-bit (19 Oct 2020)
+Options in effect:
+  --allow-extra-chr
+  --double-id
+  --extract minQ30_NOindels_10meanDP60_5DP200_maf05_miss70_152_samples.prune.in
+  --make-bed
+  --out minQ30_NOindels_10meanDP60_5DP200_maf05_miss70_152_samples
+  --pca
+  --set-missing-var-ids @:#
+  --vcf minQ30_NOindels_10meanDP60_5DP200_maf05_miss70_152_samples.recode.vcf
+
+Hostname: ramses4
+Working directory: data/WGS_data/processed_data_masked_genome/gatk/genotypegvcfs_with_new_samples_2024/filter_for_admixture_pca
+Start time: Mon Jul 28 13:40:03 2025
+
+Random number seed: 1753702803
+1547825 MB RAM detected; reserving 773912 MB for main workspace.
+--vcf: minQ30_NOindels_10meanDP60_5DP200_maf05_miss70_152_samples-temporary.bed
++ minQ30_NOindels_10meanDP60_5DP200_maf05_miss70_152_samples-temporary.bim +
+minQ30_NOindels_10meanDP60_5DP200_maf05_miss70_152_samples-temporary.fam
+written.
+783064 variants loaded from .bim file.
+783064 missing IDs set.
+152 people (0 males, 0 females, 152 ambiguous) loaded from .fam.
+Ambiguous sex IDs written to
+minQ30_NOindels_10meanDP60_5DP200_maf05_miss70_152_samples.nosex .
+--extract: 14817 variants remaining.
+Using up to 191 threads (change this with --threads).
+Before main variant filters, 152 founders and 0 nonfounders present.
+Calculating allele frequencies... done.
+Total genotyping rate is 0.937264.
+14817 variants and 152 people pass filters and QC.
+Note: No phenotypes present.
+Relationship matrix calculation complete.
+--pca: Results saved to
+minQ30_NOindels_10meanDP60_5DP200_maf05_miss70_152_samples.eigenval and
+minQ30_NOindels_10meanDP60_5DP200_maf05_miss70_152_samples.eigenvec .
+--make-bed to minQ30_NOindels_10meanDP60_5DP200_maf05_miss70_152_samples.bed +
+minQ30_NOindels_10meanDP60_5DP200_maf05_miss70_152_samples.bim +
+minQ30_NOindels_10meanDP60_5DP200_maf05_miss70_152_samples.fam ... done.
+
+End time: Mon Jul 28 13:40:05 2025

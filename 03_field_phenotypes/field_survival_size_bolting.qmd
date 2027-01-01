@@ -1,0 +1,783 @@
+---
+title: "What predicts survival in the F3 field experiment"
+subtitle: "Two seasons, October 2022 to May 2024"
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    number-sections: true
+    code-fold: true
+    code-tools: true
+    fig-width: 7
+    fig-height: 4.5
+    embed-resources: true
+    theme: cosmo
+execute:
+  warning: false
+  message: false
+editor: source
+---
+
+```{r setup}
+#| include: false
+# Load the two packages used throughout: ggplot2 for figures and knitr for tables.
+library(ggplot2)
+library(knitr)
+
+# Send figures to a local folder as well as into the HTML.
+knitr::opts_chunk$set(dev = c("svg", "png"), dpi = 300, fig.path = "figures/")
+
+# One plain theme for every figure.
+theme_set(theme_bw(base_size = 12))
+
+# Fixed colours for the three genotypes.
+geno_cols <- c("A.nem" = "tomato", "A.sag" = "skyblue", "F3" = "#B57EDC")
+
+# Fixed greys for died versus survived.
+surv_cols <- c("died" = "grey75", "survived" = "grey45")
+```
+
+# What is in the two data files
+
+Everything below comes from two phenotype tables. This section spells out what each column is, because the analyses further down depend on knowing exactly when each trait was measured and on how many plants.
+
+```{r load}
+# Set this once to the folder holding the two csv files.
+data_dir <- "data/field"
+
+# Season 1: one row per transplanted plant in blocks 1 to 6.
+s1 <- read.csv(file.path(data_dir, "Pheno_Block1to6.csv"), stringsAsFactors = FALSE)
+
+# Season 2: the plants found alive in August 2023, followed through the winter flood.
+s2 <- read.csv(file.path(data_dir, "Pheno_season2_23_24.csv"), stringsAsFactors = FALSE)
+```
+
+```{r describe-s1}
+# Write out what each season-1 column means and how many plants carry a value.
+data.frame(
+  Column = c("ID", "leafarea_Oct22", "surv_Feb23", "Comp_rm", "Diam_mm",
+             "Bolt_date / Bolt_order", "Block / Row / Column", "Fam",
+             "Genotype", "surv_june23"),
+  Meaning = c("block_row+column position in the field",
+              "rosette leaf area in mm2, measured from images before transplanting",
+              "alive after the first winter, 1 = yes",
+              "competing vegetation cleared in a 20 cm radius on 23.03.2023; no = removed, yes = kept",
+              "rosette diameter in mm, measured from photos in April 2023",
+              "bolting scored on four dates only (20 Apr, 2 May, 19 May, 6 Jun 2023); empty = never bolted",
+              "position of the plant in the field grid",
+              "F2 parent family, one family member per block",
+              "the two parental lines and their third-generation offspring",
+              "found in the field in June 2023, 1 = yes"),
+  When = c("-", "Oct 2022", "Feb 2023", "Mar 2023", "Apr 2023",
+           "Apr-Jun 2023", "-", "-", "-", "Jun 2023"),
+  Plants_with_a_value = c(nrow(s1), sum(!is.na(s1$leafarea_Oct22)), nrow(s1), nrow(s1),
+                          sum(!is.na(s1$Diam_mm)), sum(!is.na(s1$Bolt_order)),
+                          nrow(s1), nrow(s1), nrow(s1), nrow(s1))
+) |> kable(caption = "Pheno_Block1to6.csv: 3,084 plants, blocks 1 to 6, first season.")
+```
+
+```{r describe-s2}
+# Write out the same for season 2, where the column names are less self-explanatory.
+data.frame(
+  Column = c("ApproxPosition", "NewID", "Aug_23", "Feb_24",
+             "sep23_diam_mm", "apr_24_diam_mm", "X15_04_heightmm", "X16_05_heightmm"),
+  Meaning = c("rough field position, same scheme as the season-1 ID",
+              "number on the plastic token, because the original wooden labels were lost to mowing",
+              "found alive after mowing and the hot dry summer, 1 = yes",
+              "alive after the winter flood, 1 = yes",
+              "rosette diameter in mm, measured before the flood",
+              "rosette diameter in mm, measured after the flood",
+              "shoot height in mm as a bolting indicator, 0 = had not bolted",
+              "shoot height in mm measured a second time, 0 = had not bolted"),
+  When = c("-", "-", "Aug 2023", "Feb 2024", "Sep 2023", "Apr 2024", "Apr 2024", "May 2024"),
+  Plants_with_a_value = c(nrow(s2), nrow(s2), nrow(s2), nrow(s2),
+                          sum(!is.na(s2$sep23_diam_mm)), sum(!is.na(s2$apr_24_diam_mm)),
+                          sum(!is.na(s2$X15_04_heightmm)), sum(!is.na(s2$X16_05_heightmm)))
+) |> kable(caption = "Pheno_season2_23_24.csv: 123 plants, all ten blocks, second season.")
+```
+
+Three points that matter for everything below.
+
+**Leaf area exists once, rosette diameter exists three times, but they are not equivalent.** Leaf area was measured in October 2022 on every plant, before transplanting, so it is a clean "before" measurement for the whole cohort. The three rosette diameters (April 2023, September 2023, April 2024) were each measured only on plants that were alive at that moment, so they are nested survivor sets rather than one cohort followed through time. April 2023 diameter is still a genuine "before" measurement for everything that happens after April 2023, which is why it gets its own ladder below.
+
+**Competition was a small treatment.** Vegetation was cleared around 86 plants across 32 families in all six blocks; 2,998 plants kept their competitors. Note the coding is inverted: `Comp_rm = "no"` means the competition was removed.
+
+**June "survival" means found, not alive.** 62 plants scored as dead or not found in June 2023 turned up alive in August 2023, so the June figures are conservative.
+
+# Linking the two seasons
+
+```{r key}
+# Build a matching key: season-2 positions are zero-padded (1_A06) and season-1 are not (1_A6).
+pad_key <- function(x) {
+  x     <- trimws(x)                                  # drop any stray spaces
+  block <- sub("_.*$", "", x)                         # everything before the underscore is the block
+  rest  <- sub("^.*_", "", x)                         # everything after it is the row letter plus column
+  row   <- substr(rest, 1, 1)                         # the first character is the row letter
+  col   <- as.integer(substr(rest, 2, nchar(rest)))   # as.integer strips the leading zero
+  paste0(block, "_", row, col)                        # reassemble into one comparable string
+}
+
+# Apply the key to both tables.
+s1$key <- pad_key(s1$ID)
+s2$key <- pad_key(s2$ApproxPosition)
+
+# Report how many season-2 plants can be traced back to a season-1 row.
+data.frame(
+  Thing = c("Plants followed in season 2", "Of those, in blocks 1 to 6",
+            "Matched to a season-1 plant", "Matched and with an April 2023 diameter"),
+  Count = c(nrow(s2), sum(s2$key %in% s1$key), sum(s2$key %in% s1$key),
+            sum(!is.na(s1$Diam_mm[s1$key %in% s2$key])))
+) |> kable(caption = "All season-2 plants from blocks 1 to 6 match a season-1 position exactly; the remaining 35 are from blocks 7 to 10, which were never scored in season 1.")
+```
+
+```{r derive}
+# A plant survived to August 2023 if its position appears in the season-2 table.
+s1$surv_aug23 <- as.integer(s1$key %in% s2$key)
+
+# Pull each plant's February 2024 score across from the season-2 table.
+feb_lookup <- s2$Feb_24[match(s1$key, s2$key)]
+
+# A plant not found in August is scored as dead in February rather than missing.
+s1$surv_feb24 <- ifelse(is.na(feb_lookup), 0L, as.integer(feb_lookup))
+
+# Keep the parents first so they are easy to compare against the hybrids.
+s1$Genotype <- factor(s1$Genotype, levels = c("A.nem", "A.sag", "F3"))
+
+# Bolt_order is empty for plants that never bolted, so a bolting record means bolted.
+s1$bolted <- factor(ifelse(is.na(s1$Bolt_order), "not bolted", "bolted"),
+                    levels = c("not bolted", "bolted"))
+
+# Rename the competition treatment to something readable, keeping "kept" as the baseline.
+s1$competition <- factor(ifelse(s1$Comp_rm == "no", "removed", "kept"),
+                         levels = c("kept", "removed"))
+
+# Name the four survival columns and their labels once, for reuse throughout.
+surv_all  <- c("surv_Feb23", "surv_june23", "surv_aug23", "surv_feb24")
+labs_all  <- c("Feb 2023", "Jun 2023", "Aug 2023", "Feb 2024")
+
+# The three timepoints that come after the April 2023 measurements.
+surv_post <- c("surv_june23", "surv_aug23", "surv_feb24")
+labs_post <- c("Jun 2023", "Aug 2023", "Feb 2024")
+```
+
+# How hard was the selection at each step?
+
+```{r ladder-table}
+# Count how many of the original 3,084 plants were still alive at each scoring date.
+data.frame(
+  Timepoint = labs_all,
+  Alive     = sapply(surv_all, function(cc) sum(s1[[cc]])),
+  Percent   = round(100 * sapply(surv_all, function(cc) mean(s1[[cc]])), 1),
+  row.names = NULL
+) |> kable(caption = "Survival of the 3,084 transplanted plants at each scoring date.")
+```
+
+Half the plants were gone by the first February, three-quarters by June, and only about 3% were still there after the mown, drought-hit summer. The question is whether that filter acted on size, and whether it got stricter as it went.
+
+```{r helpers}
+# Stack a size variable against several survival columns so they can be plotted side by side.
+make_ladder <- function(df, size_col, cols, labs) {
+  out <- data.frame()                                  # start with an empty frame to fill
+  for (i in seq_along(cols)) {                         # one pass per survival timepoint
+    block <- data.frame(size      = df[[size_col]],    # the size measurement, repeated each pass
+                        survived  = df[[cols[i]]],     # the survival score for this timepoint
+                        timepoint = labs[i],           # a label so the facets can be ordered
+                        Genotype  = df$Genotype)       # carried along for the genotype figure
+    out <- rbind(out, block)                           # append this timepoint below the previous
+  }
+  out <- out[!is.na(out$size), ]                       # drop plants with no size measurement
+  out$timepoint <- factor(out$timepoint, levels = labs)# keep the timepoints in chronological order
+  out$survived  <- factor(out$survived, levels = c(0, 1), labels = c("died", "survived"))
+  out                                                  # hand the stacked frame back
+}
+
+# Run one Wilcoxon test per timepoint, since size distributions are right-skewed.
+ladder_pvals <- function(ladder) {
+  res <- data.frame()                                  # collect one row per timepoint
+  for (tp in levels(ladder$timepoint)) {               # loop over the timepoints in order
+    sub <- ladder[ladder$timepoint == tp, ]            # take just this timepoint
+    pv  <- wilcox.test(size ~ survived, data = sub)$p.value
+    res <- rbind(res, data.frame(Timepoint  = tp,
+                                 n_died     = sum(sub$survived == "died"),
+                                 n_survived = sum(sub$survived == "survived"),
+                                 Wilcoxon_p = signif(pv, 3)))
+  }
+  res                                                  # hand the table back
+}
+
+# Write p-values readably, with a floor because R cannot resolve below about 2.2e-16.
+fmt_p <- function(p) ifelse(p < 2.2e-16, "p < 2.2e-16", paste0("p = ", signif(p, 2)))
+
+# Build the count and p-value labels that sit above every boxplot in this document.
+make_ann <- function(d, grp_col = "survived", panel_col = "panel",
+                     mult_n = 1.06, mult_p = 1.16) {
+  d$grp   <- d[[grp_col]]                              # the two groups being compared
+  d$panel <- d[[panel_col]]                            # the facet each comparison belongs to
+  d       <- d[!is.na(d$size), ]                       # drop rows with no measurement
+  y_top   <- max(d$size, na.rm = TRUE)                 # the highest value, used to place the text
+
+  n_df <- aggregate(size ~ panel + grp, data = d, FUN = length)  # count the plants per box
+  names(n_df)[3] <- "n"                                # rename the aggregated column
+  n_df$label <- paste0("n = ", n_df$n)                 # turn the count into a label
+  n_df$y <- y_top * mult_n                             # place it just above the data
+
+  p_df <- data.frame()                                 # collect one p-value per facet
+  for (pp in levels(factor(d$panel))) {                # loop over the facets in order
+    sub <- d[d$panel == pp, ]                          # take just this facet
+    ok  <- length(unique(sub$grp)) == 2 && min(table(sub$grp)) > 1  # testable only with two real groups
+    p_df <- rbind(p_df, data.frame(
+      panel = pp,
+      label = if (ok) fmt_p(wilcox.test(size ~ grp, data = sub)$p.value) else "n too small"))
+  }
+  p_df$panel <- factor(p_df$panel, levels = levels(factor(d$panel)))  # keep facet order
+  p_df$y <- y_top * mult_p                             # place the p-value above the counts
+
+  n_df$panel <- factor(n_df$panel, levels = levels(p_df$panel))       # match the factor levels
+  list(n = n_df, p = p_df)                             # hand both label sets back
+}
+
+# Express each plant's size as its rank within the cohort, from 0 (smallest) to 1 (largest).
+pct_rank <- function(x) rank(x, na.last = "keep") / sum(!is.na(x))
+
+# Build facet labels that carry the percentage of the original cohort still alive.
+pct_alive <- round(100 * sapply(surv_all, function(cc) mean(s1[[cc]])), 1)
+panel_labs <- setNames(paste0(labs_all, "\n", pct_alive, "% of plants alive"), labs_all)
+```
+
+# Ladder A: seedling leaf area, October 2022
+
+> **Question:** were the survivors already the larger seedlings before they ever went into the field, and does that get more true at each later date?
+
+This is the only size measurement available for all 3,084 plants, and it was taken before transplanting, so nothing about the field can have influenced it.
+
+```{r fig-ladder-leaf}
+#| label: fig-ladder-leaf
+#| fig-cap: "Seedling leaf area in October 2022 for plants that died versus survived, at each of the four scoring dates. The same 3,084 plants are behind every panel; only the survival cutoff moves. Panel headers give the percentage of the cohort still alive, counts give the plants in each box, and p-values are Wilcoxon tests."
+#| fig-width: 9
+#| fig-height: 4.6
+# Stack leaf area against all four survival timepoints.
+lad_leaf <- make_ladder(s1, "leafarea_Oct22", surv_all, labs_all)
+
+# Attach the facet labels that show how much of the cohort is left at each date.
+lad_leaf$panel <- factor(panel_labs[as.character(lad_leaf$timepoint)], levels = panel_labs)
+
+# Build the count and p-value labels for this figure.
+ann_leaf <- make_ann(lad_leaf)
+
+# Boxplots with the counts and tests written into each panel.
+ggplot(lad_leaf, aes(survived, size)) +
+  geom_boxplot(aes(fill = survived), outlier.size = 0.4) +
+  geom_text(data = ann_leaf$n, aes(x = grp, y = y, label = label), size = 3) +
+  geom_text(data = ann_leaf$p, aes(x = 1.5, y = y, label = label), size = 3.2, fontface = "italic") +
+  facet_wrap(~ panel, nrow = 1) +
+  scale_fill_manual(values = surv_cols, guide = "none") +
+  scale_y_continuous(expand = expansion(mult = c(0.02, 0.12))) +
+  labs(x = NULL, y = expression("Seedling leaf area, Oct 2022 (mm"^2*")"))
+```
+
+```{r ladder-leaf-p}
+# Test the difference between survivors and non-survivors at each timepoint.
+kable(ladder_pvals(lad_leaf),
+      caption = "Seedling leaf area compared between survivors and non-survivors at each date.")
+```
+
+```{r fig-pct-leaf}
+#| label: fig-pct-leaf
+#| fig-cap: "Average size rank of the survivors at each date, where 0.5 is the cohort median. A rising line means the survivors are drawn from an increasingly narrow top slice of the size distribution."
+#| fig-width: 6
+#| fig-height: 4
+# Convert leaf area to a rank between 0 and 1 within the whole cohort.
+s1$leaf_pct <- pct_rank(s1$leafarea_Oct22)
+
+# Take the mean rank of the survivors at each date.
+pct_leaf <- data.frame(
+  timepoint = factor(labs_all, levels = labs_all),
+  mean_rank = sapply(surv_all, function(cc) mean(s1$leaf_pct[s1[[cc]] == 1], na.rm = TRUE))
+)
+
+# Plot it as a line with the median marked, so the trend is readable at a glance.
+ggplot(pct_leaf, aes(timepoint, mean_rank, group = 1)) +
+  geom_hline(yintercept = 0.5, linetype = "dashed", colour = "grey60") +
+  geom_line() +
+  geom_point(size = 2.5) +
+  scale_y_continuous(limits = c(0.4, 0.8)) +
+  labs(x = NULL, y = "Mean size rank of survivors")
+```
+
+The survivors sit at the 61st percentile in February, essentially unchanged in June, then jump to the 69th and 71st percentile at the two later dates. The filter did get stricter, and it tightened sharply over the mown, dry summer rather than over the first winter.
+
+**What the size rank actually is.** Sort all 3,084 plants from smallest to largest and give each one its position in that queue, rescaled so the smallest plant is 0 and the largest is 1. A plant with a rank of 0.75 was bigger than three-quarters of the cohort. The number reported above is the average of those ranks, taken over the survivors only.
+
+If survival had nothing to do with size, the survivors would be a random draw from the queue and their ranks would average 0.5, whatever the shape of the size distribution. A value of 0.71 means the average survivor sat roughly seven-tenths of the way up. The measure is a rescaling of the Mann-Whitney U statistic: it equals the probability that a randomly chosen survivor is larger than a randomly chosen plant from the whole cohort, so it is the effect size belonging to the same Wilcoxon tests reported on the figures. Its advantage over comparing means is that it is unaffected by the long right tail in these size distributions, and that a single number is comparable across dates and across the two different size measurements, which are in different units.
+
+```{r fig-logistic}
+#| label: fig-logistic
+#| fig-cap: "Probability of surviving to June 2023 as a function of seedling leaf area, fitted separately per genotype as logistic regressions with 95% confidence bands. Individual plants are not drawn."
+#| fig-width: 7
+# Logistic fits only, with the 0 and 1 points left off so the curves are readable.
+ggplot(s1, aes(leafarea_Oct22, surv_june23, colour = Genotype)) +
+  geom_smooth(method = "glm", method.args = list(family = "binomial"),
+              se = TRUE, linewidth = 1) +
+  scale_colour_manual(values = geno_cols) +
+  scale_y_continuous(breaks = c(0, 0.25, 0.5, 0.75, 1)) +
+  labs(x = expression("Seedling leaf area, Oct 2022 (mm"^2*")"),
+       y = "Probability of survival to June 2023", colour = "Genotype")
+```
+
+```{r logistic-fit}
+# Fit the same model once per genotype and report the slope on the log-odds scale.
+glm_tab <- data.frame()
+for (g in levels(s1$Genotype)) {
+  sub <- s1[s1$Genotype == g, ]                       # one genotype at a time
+  m   <- glm(surv_june23 ~ leafarea_Oct22, data = sub, family = "binomial")
+  cf  <- summary(m)$coefficients                      # pull the coefficient table out
+  glm_tab <- rbind(glm_tab, data.frame(
+    Genotype   = g,
+    n          = nrow(sub),
+    Slope      = round(cf[2, 1], 2),                  # change in log-odds per mm2 of leaf area
+    Std_error  = round(cf[2, 2], 2),
+    p          = signif(cf[2, 4], 3)))
+}
+
+# Print the three fits.
+kable(glm_tab, caption = "Logistic regression of survival to June 2023 on seedling leaf area, fitted separately in each genotype. A positive slope means larger seedlings were more likely to survive.")
+```
+
+# Ladder B: rosette diameter, April 2023
+
+> **Question:** among the plants that were still alive in spring, did the bigger rosettes go on to survive the summer and the flood?
+
+Diameter was measured on the 920 plants alive in April 2023. It cannot explain survival to June in the same way, because being measured at all already required surviving the first winter. It can explain everything that happens afterwards.
+
+```{r fig-ladder-diam}
+#| label: fig-ladder-diam
+#| fig-cap: "Rosette diameter in April 2023 for plants that died versus survived, at the three later scoring dates. Only the 920 plants alive in April carry a diameter, so the panel headers are percentages of those 920 rather than of the full cohort."
+#| fig-width: 8
+#| fig-height: 4.6
+# Stack April diameter against the three later survival timepoints.
+lad_diam <- make_ladder(s1, "Diam_mm", surv_post, labs_post)
+
+# Count how many plants carry an April diameter at all.
+n_measured <- sum(!is.na(s1$Diam_mm))
+
+# Work out what fraction of those measured plants was still alive at each later date.
+pct_diam <- round(100 * sapply(surv_post, function(cc)
+  sum(s1[[cc]][!is.na(s1$Diam_mm)]) / n_measured), 1)
+
+# Build facet labels on that denominator.
+panel_labs_d <- setNames(paste0(labs_post, "\n", pct_diam, "% of the ", n_measured, " still alive"), labs_post)
+lad_diam$panel <- factor(panel_labs_d[as.character(lad_diam$timepoint)], levels = panel_labs_d)
+
+# Build the count and p-value labels.
+ann_diam <- make_ann(lad_diam)
+
+# Same layout as the leaf-area ladder so the two can be compared directly.
+ggplot(lad_diam, aes(survived, size)) +
+  geom_boxplot(aes(fill = survived), outlier.size = 0.4) +
+  geom_text(data = ann_diam$n, aes(x = grp, y = y, label = label), size = 3) +
+  geom_text(data = ann_diam$p, aes(x = 1.5, y = y, label = label), size = 3.2, fontface = "italic") +
+  facet_wrap(~ panel, nrow = 1) +
+  scale_fill_manual(values = surv_cols, guide = "none") +
+  scale_y_continuous(expand = expansion(mult = c(0.02, 0.12))) +
+  labs(x = NULL, y = "Rosette diameter, Apr 2023 (mm)")
+```
+
+```{r ladder-diam-p}
+# Test April diameter between survivors and non-survivors at each later date.
+kable(ladder_pvals(lad_diam),
+      caption = "April 2023 rosette diameter compared between survivors and non-survivors.")
+```
+
+```{r pct-both}
+# Rank April diameter within the 920 plants that have one.
+s1$diam_pct <- pct_rank(s1$Diam_mm)
+
+# Put the two ladders side by side on the same rank scale.
+data.frame(
+  Timepoint       = labs_all,
+  Leaf_area_Oct22 = round(sapply(surv_all, function(cc) mean(s1$leaf_pct[s1[[cc]] == 1], na.rm = TRUE)), 2),
+  Diameter_Apr23  = round(sapply(surv_all, function(cc) mean(s1$diam_pct[s1[[cc]] == 1], na.rm = TRUE)), 2),
+  row.names = NULL
+) |> kable(caption = "Mean size rank of the survivors at each date, for the two baseline size measurements. 0.5 means the survivors were a random sample with respect to size.")
+```
+
+April diameter separates the August survivors (p = 0.03) but not the February 2024 ones, where only 16 plants remain. Its size ranks move the same way as leaf area, from 0.50 to 0.62, but with far less power. The leaf-area ladder is the one to lead with; this one is the confirmation that the same thing is visible from a second, independent size measurement taken six months later.
+
+# Ladder C: rosette diameter, September 2023
+
+> **Question:** did the plants that came through the winter flood have larger rosettes beforehand?
+
+This is the best-powered size test in the dataset for a single stress event: 119 plants measured in September, 29 of which were dead by February.
+
+```{r fig-flood}
+#| label: fig-flood
+#| fig-cap: "Rosette diameter in September 2023, before the flood, for plants that died versus survived to February 2024."
+#| fig-width: 5.5
+#| fig-height: 4.6
+# Keep only the plants with a September diameter.
+s2d <- s2[!is.na(s2$sep23_diam_mm), ]
+
+# Put the September data into the same shape the annotation helper expects.
+flood <- data.frame(
+  size     = s2d$sep23_diam_mm,
+  survived = factor(s2d$Feb_24, levels = c(0, 1), labels = c("died", "survived")),
+  panel    = factor("Survival through the winter flood"))
+
+# Build the count and p-value labels.
+ann_flood <- make_ann(flood, mult_n = 1.03, mult_p = 1.10)
+
+# Boxplot with the individual plants shown, since the sample is small enough to display.
+ggplot(flood, aes(survived, size)) +
+  geom_boxplot(aes(fill = survived), outlier.shape = NA) +
+  geom_jitter(width = 0.12, alpha = 0.35, size = 0.8) +
+  geom_text(data = ann_flood$n, aes(x = grp, y = y, label = label), size = 3) +
+  geom_text(data = ann_flood$p, aes(x = 1.5, y = y, label = label), size = 3.2, fontface = "italic") +
+  facet_wrap(~ panel) +
+  scale_fill_manual(values = surv_cols, guide = "none") +
+  scale_y_continuous(expand = expansion(mult = c(0.02, 0.14))) +
+  labs(x = NULL, y = "Rosette diameter, Sep 2023 (mm)")
+```
+
+```{r flood-p}
+# Test September diameter against flood survival.
+p_flood <- wilcox.test(size ~ survived, data = flood)$p.value
+
+# Report both groups on their own rows and put the single test in the caption, not in a column.
+data.frame(
+  Outcome         = c("died", "survived"),
+  n               = c(sum(flood$survived == "died"), sum(flood$survived == "survived")),
+  Mean_diameter   = round(c(mean(flood$size[flood$survived == "died"]),
+                            mean(flood$size[flood$survived == "survived"])), 1),
+  Median_diameter = round(c(median(flood$size[flood$survived == "died"]),
+                            median(flood$size[flood$survived == "survived"])), 1)
+) |> kable(caption = paste0("September 2023 rosette diameter against survival through the winter flood. ",
+                            "Wilcoxon test comparing the two groups: ", fmt_p(p_flood), "."))
+```
+
+The flood survivors were the larger plants beforehand. Drought and flood are opposite stresses, and size predicts survival through both.
+
+# The same ladder, split by genotype
+
+> **Question:** does the size effect hold in the parental lines as well as in the hybrids?
+
+```{r fig-ladder-geno}
+#| label: fig-ladder-geno
+#| fig-cap: "Seedling leaf area for plants that died versus survived, split by genotype (rows) and scoring date (columns)."
+#| fig-width: 8
+#| fig-height: 6
+# Count the plants behind every genotype-by-date box.
+n_geno <- aggregate(size ~ panel + timepoint + Genotype + survived, data = lad_leaf, FUN = length)
+names(n_geno)[5] <- "n"
+n_geno$label <- paste0("n = ", n_geno$n)
+n_geno$y <- max(lad_leaf$size, na.rm = TRUE) * 1.06
+
+# Test each genotype-by-date cell separately, leaving a note where a group is too small.
+p_geno <- data.frame()
+for (g in levels(lad_leaf$Genotype)) {
+  for (tp in levels(lad_leaf$panel)) {
+    sub <- lad_leaf[lad_leaf$Genotype == g & lad_leaf$panel == tp, ]
+    ok  <- min(table(sub$survived)) > 1                # need at least two plants in each group
+    p_geno <- rbind(p_geno, data.frame(
+      Genotype = g, panel = tp,
+      label = if (ok) fmt_p(wilcox.test(size ~ survived, data = sub)$p.value) else "n too small"))
+  }
+}
+
+# Match the factor levels so the labels land in the right facets.
+p_geno$Genotype <- factor(p_geno$Genotype, levels = levels(lad_leaf$Genotype))
+p_geno$panel    <- factor(p_geno$panel, levels = levels(lad_leaf$panel))
+p_geno$y        <- max(lad_leaf$size, na.rm = TRUE) * 1.16
+
+# One shared y axis so the genotypes can actually be compared against each other.
+ggplot(lad_leaf, aes(survived, size)) +
+  geom_boxplot(aes(fill = Genotype), outlier.size = 0.4) +
+  geom_text(data = n_geno, aes(x = survived, y = y, label = label), size = 2.5) +
+  geom_text(data = p_geno, aes(x = 1.5, y = y, label = label), size = 2.7, fontface = "italic") +
+  facet_grid(Genotype ~ panel) +
+  scale_fill_manual(values = geno_cols, guide = "none") +
+  scale_y_continuous(expand = expansion(mult = c(0.02, 0.14))) +
+  labs(x = NULL, y = expression("Seedling leaf area, Oct 2022 (mm"^2*")"))
+```
+
+```{r fig-ladder-geno-nested}
+#| label: fig-ladder-geno-nested
+#| fig-cap: "The same data with the three genotypes nested inside each died and survived group, so the parents and the hybrids can be compared directly within one panel."
+#| fig-width: 9
+#| fig-height: 4.8
+# Same stacked frame, but genotypes placed side by side within each survival group.
+ggplot(lad_leaf, aes(survived, size, fill = Genotype)) +
+  geom_boxplot(outlier.size = 0.3, position = position_dodge(width = 0.8), width = 0.7) +
+  geom_text(data = n_geno, aes(x = survived, y = y, label = n, group = Genotype),
+            position = position_dodge(width = 0.8), size = 2.4, show.legend = FALSE) +
+  facet_wrap(~ panel, nrow = 1) +
+  scale_fill_manual(values = geno_cols) +
+  scale_y_continuous(expand = expansion(mult = c(0.02, 0.10))) +
+  labs(x = NULL, y = expression("Seedling leaf area, Oct 2022 (mm"^2*")")) +
+  theme(legend.position = "bottom")
+```
+
+```{r geno-p}
+# Test the size difference between survivors and non-survivors separately in each genotype.
+geno_p <- data.frame()
+for (tp in labs_all) {
+  for (g in levels(s1$Genotype)) {
+    sub <- lad_leaf[lad_leaf$timepoint == tp & lad_leaf$Genotype == g, ]
+    nd  <- sum(sub$survived == "died")       # plants that died in this cell
+    ns  <- sum(sub$survived == "survived")   # plants that survived in this cell
+    pv  <- if (nd > 1 & ns > 1) signif(wilcox.test(size ~ survived, data = sub)$p.value, 3) else NA
+    geno_p <- rbind(geno_p, data.frame(Timepoint = tp, Genotype = g,
+                                       n_died = nd, n_survived = ns, Wilcoxon_p = pv))
+  }
+}
+
+# Print the tests, leaving blanks where a group is too small to test.
+kable(geno_p, caption = "Seedling leaf area compared between survivors and non-survivors within each genotype. Blank p-values mean fewer than two plants in one of the groups.")
+```
+
+```{r geno-n}
+# Show how many plants sit behind each genotype row, since the parents are thin.
+data.frame(
+  Genotype = levels(s1$Genotype),
+  n        = as.vector(table(s1$Genotype)),
+  Alive_Jun2023 = as.vector(tapply(s1$surv_june23, s1$Genotype, sum)),
+  Alive_Aug2023 = as.vector(tapply(s1$surv_aug23,  s1$Genotype, sum)),
+  Alive_Feb2024 = as.vector(tapply(s1$surv_feb24,  s1$Genotype, sum))
+) |> kable(caption = "Sample sizes behind each genotype panel. The later dates rest on very few parental plants.")
+```
+
+# Bolting
+
+> **Question:** were the plants that bolted in spring 2023 more likely to still be there later, and did the timing of bolting matter?
+
+Bolting was scored on only four dates: 20 April, 2 May, 19 May and 6 June 2023. Whether a plant bolted is a yes-or-no variable, so it cannot itself go on a boxplot axis. The three figures below put a continuous variable on the vertical axis each time: seedling size, bolting date, and survival percentage with confidence intervals in place of bars.
+
+```{r fig-bolt-size}
+#| label: fig-bolt-size
+#| fig-cap: "Seedling leaf area in October 2022 for plants that never bolted versus plants that bolted in spring 2023."
+#| fig-width: 5.5
+#| fig-height: 4.6
+# Put bolting status and seedling size into the shape the annotation helper expects.
+bolt_size <- data.frame(
+  size     = s1$leafarea_Oct22,
+  survived = s1$bolted,
+  panel    = factor("Bolting status, spring 2023"))
+
+# Build the count and p-value labels.
+ann_bs <- make_ann(bolt_size, mult_n = 1.03, mult_p = 1.10)
+ 
+# Were the plants that bolted the bigger seedlings to begin with?
+ggplot(bolt_size, aes(survived, size)) +
+  geom_boxplot(aes(fill = survived), outlier.size = 0.4) +
+  geom_text(data = ann_bs$n, aes(x = grp, y = y, label = label), size = 3) +
+  geom_text(data = ann_bs$p, aes(x = 1.5, y = y, label = label), size = 3.2, fontface = "italic") +
+  facet_wrap(~ panel) +
+  scale_fill_manual(values = c("not bolted" = "grey75", "bolted" = "grey45"), guide = "none") +
+  scale_y_continuous(expand = expansion(mult = c(0.02, 0.14))) +
+  labs(x = NULL, y = expression("Seedling leaf area, Oct 2022 (mm"^2*")"))
+```
+
+```{r fig-bolt-date}
+#| label: fig-bolt-date
+#| fig-cap: "Date of bolting for the 533 plants that bolted, split by whether they were still alive at each later date. Only four scoring dates exist, so the boxes are coarse."
+#| fig-width: 8
+#| fig-height: 4.6
+# Keep only the plants that bolted, since the others have no bolting date.
+bolters <- s1[!is.na(s1$Bolt_order), ]
+
+# Stack bolting date against each of the three later survival timepoints.
+bolt_date <- data.frame()
+for (i in seq_along(surv_post)) {
+  bolt_date <- rbind(bolt_date, data.frame(
+    size     = bolters$Bolt_order,
+    survived = factor(bolters[[surv_post[i]]], levels = c(0, 1), labels = c("died", "survived")),
+    panel    = labs_post[i]))
+}
+
+# Keep the dates in chronological order.
+bolt_date$panel <- factor(bolt_date$panel, levels = labs_post)
+
+# Build the count and p-value labels.
+ann_bd <- make_ann(bolt_date, mult_n = 1.10, mult_p = 1.22)
+
+# Boxplot of bolting date, with the four scoring dates written on the axis.
+ggplot(bolt_date, aes(survived, size)) +
+  geom_boxplot(aes(fill = survived), outlier.size = 0.4) +
+  geom_text(data = ann_bd$n, aes(x = grp, y = y, label = label), size = 3) +
+  geom_text(data = ann_bd$p, aes(x = 1.5, y = y, label = label), size = 3.2, fontface = "italic") +
+  facet_wrap(~ panel, nrow = 1) +
+  scale_fill_manual(values = surv_cols, guide = "none") +
+  scale_y_continuous(breaks = 1:4, labels = c("20 Apr", "2 May", "19 May", "6 Jun"),
+                     expand = expansion(mult = c(0.05, 0.28))) +
+  labs(x = NULL, y = "Date of bolting, 2023")
+```
+
+```{r fig-bolt-surv}
+#| label: fig-bolt-surv
+#| fig-cap: "Percentage surviving to each date for bolted and non-bolted plants, with 95% confidence intervals. Points and intervals replace bars, which compress the small differences at the later dates."
+#| fig-width: 8
+#| fig-height: 4.2
+# Work out survival percentage and its confidence interval for each group at each date.
+bolt_prop <- data.frame()
+for (i in seq_along(surv_post)) {
+  for (g in levels(s1$bolted)) {
+    v  <- s1[[surv_post[i]]][s1$bolted == g]          # survival scores for this group
+    m  <- mean(v)                                     # proportion surviving
+    n  <- length(v)                                   # plants in the group
+    se <- sqrt(m * (1 - m) / n)                       # standard error of a proportion
+    bolt_prop <- rbind(bolt_prop, data.frame(
+      panel = labs_post[i], bolted = g, surv = 100 * m,
+      lo = 100 * max(0, m - 1.96 * se), hi = 100 * (m + 1.96 * se), n = n))
+  }
+}
+
+# Keep the dates and the two groups in a sensible order.
+bolt_prop$panel  <- factor(bolt_prop$panel, levels = labs_post)
+bolt_prop$bolted <- factor(bolt_prop$bolted, levels = c("not bolted", "bolted"))
+
+# Points with intervals instead of bars, with the group size written above each.
+ggplot(bolt_prop, aes(bolted, surv)) +
+  geom_errorbar(aes(ymin = lo, ymax = hi), width = 0.12) +
+  geom_point(size = 3) +
+  geom_text(aes(y = hi + 7, label = paste0("n = ", n)), size = 3) +
+  facet_wrap(~ panel, nrow = 1, scales = "free_y") +
+  expand_limits(y = 0) +
+  labs(x = NULL, y = "Survival (%)")
+```
+
+```{r bolting-p}
+# Collect the survival percentages into a table.
+bolt_tab <- data.frame(
+  Timepoint  = labs_post,
+  Not_bolted = round(100 * sapply(surv_post, function(cc) mean(s1[[cc]][s1$bolted == "not bolted"])), 1),
+  Bolted     = round(100 * sapply(surv_post, function(cc) mean(s1[[cc]][s1$bolted == "bolted"])), 1),
+  row.names  = NULL
+)
+
+# Add a Fisher test per date, since the later cells are small.
+bolt_tab$Fisher_p <- signif(sapply(surv_post, function(cc)
+  fisher.test(table(s1$bolted, s1[[cc]]))$p.value), 3)
+
+# Show the percentages and tests together.
+kable(bolt_tab, caption = "Survival of bolted versus non-bolted plants, with Fisher exact tests.")
+```
+
+Bolted plants were the bigger seedlings a year earlier, and bolting and June survival go together very strongly (74% against 15%). The association then disappears: at August and February the two groups are indistinguishable, so bolting in spring 2023 said nothing about surviving the summer or the flood.
+
+The bolting-date figure needs one caveat. Bolting was scored on the same visits that established June survival, so a plant recorded as bolting on 6 June was alive in June by definition, while a plant that bolted on 20 April had six more weeks in which to die. The June panel is therefore confounded by the scoring schedule and should be read as descriptive. The August and February panels do not have that problem, and both are null.
+
+# Competition
+
+> **Question:** did clearing the surrounding vegetation change how large plants grew, or how many survived?
+
+Vegetation was cleared around 86 plants in 32 families in March 2023; 58 of those have an April diameter. This is a small, non-random subset, so it is reported as a separate sub-analysis rather than as a factor running through the other models.
+
+```{r fig-comp-diam}
+#| label: fig-comp-diam
+#| fig-cap: "April 2023 rosette diameter for plants whose competing vegetation was kept versus removed."
+#| fig-width: 5.5
+#| fig-height: 4.6
+# Keep the plants with an April diameter.
+comp_diam <- s1[!is.na(s1$Diam_mm), ]
+
+# Put the treatment comparison into the shape the annotation helper expects.
+comp_frame <- data.frame(
+  size     = comp_diam$Diam_mm,
+  survived = comp_diam$competition,
+  panel    = factor("Competing vegetation"))
+
+# Build the count and p-value labels.
+ann_comp <- make_ann(comp_frame, mult_n = 1.03, mult_p = 1.10)
+
+# Compare rosette size between the two treatments.
+ggplot(comp_frame, aes(survived, size)) +
+  geom_boxplot(aes(fill = survived), outlier.size = 0.4) +
+  geom_text(data = ann_comp$n, aes(x = grp, y = y, label = label), size = 3) +
+  geom_text(data = ann_comp$p, aes(x = 1.5, y = y, label = label), size = 3.2, fontface = "italic") +
+  facet_wrap(~ panel) +
+  scale_fill_manual(values = c("kept" = "grey75", "removed" = "grey45"), guide = "none") +
+  scale_y_continuous(expand = expansion(mult = c(0.02, 0.14))) +
+  labs(x = NULL, y = "Rosette diameter, Apr 2023 (mm)")
+```
+
+```{r comp-tables}
+# Test whether removal changed rosette size.
+tt <- t.test(Diam_mm ~ competition, data = comp_diam)
+
+# Report group sizes, means and the test.
+data.frame(
+  Competition   = c("kept", "removed"),
+  n             = as.vector(table(comp_diam$competition)),
+  Mean_diameter = round(c(mean(comp_diam$Diam_mm[comp_diam$competition == "kept"]),
+                          mean(comp_diam$Diam_mm[comp_diam$competition == "removed"])), 1),
+  t_test_p      = c(signif(tt$p.value, 3), NA)
+) |> kable(caption = "Effect of competitor removal on April 2023 rosette diameter.")
+
+# Do the same for survival at each of the three later dates.
+data.frame(
+  Timepoint = labs_post,
+  Kept      = round(100 * sapply(surv_post, function(cc) mean(s1[[cc]][s1$competition == "kept"])), 1),
+  Removed   = round(100 * sapply(surv_post, function(cc) mean(s1[[cc]][s1$competition == "removed"])), 1),
+  Fisher_p  = signif(sapply(surv_post, function(cc)
+                fisher.test(table(s1$competition, s1[[cc]]))$p.value), 3),
+  row.names = NULL
+) |> kable(caption = "Percentage surviving to each date, with competitors kept versus removed.")
+```
+
+Removal did not make the rosettes any larger (p = 0.82), but the cleared plants survived far better to June (77% against 24%) and were still ahead in August (7% against 3%). Competition is doing something to survival that it is not doing to April rosette size.
+
+# Growth between the diameter measurements
+
+> **Question:** do the three diameter measurements track the same plants, and do they agree with each other?
+
+These are the smallest comparisons in the dataset and are descriptive only.
+
+```{r fig-growth}
+#| label: fig-growth
+#| fig-cap: "Left: April 2023 against September 2023 rosette diameter, for the plants measured at both dates. Right: September 2023 against April 2024, for the plants that came through the flood."
+#| fig-width: 9
+#| fig-height: 4
+# Bring the April 2023 diameter across onto the season-2 rows.
+linked <- merge(s2, s1[, c("key", "Diam_mm", "Genotype")], by = "key")
+
+# Keep only plants with both an April and a September diameter.
+growth_1 <- linked[!is.na(linked$Diam_mm) & !is.na(linked$sep23_diam_mm), ]
+
+# Keep only plants with both a September and an April 2024 diameter.
+growth_2 <- s2[!is.na(s2$sep23_diam_mm) & !is.na(s2$apr_24_diam_mm), ]
+
+# Stack the two comparisons so they can share one facetted figure.
+growth_long <- rbind(
+  data.frame(x = growth_1$Diam_mm,       y = growth_1$sep23_diam_mm,
+             pair = paste0("Apr 2023 to Sep 2023 (n = ", nrow(growth_1), ")")),
+  data.frame(x = growth_2$sep23_diam_mm, y = growth_2$apr_24_diam_mm,
+             pair = paste0("Sep 2023 to Apr 2024 (n = ", nrow(growth_2), ")"))
+)
+
+# Scatter with a straight-line fit, one panel per pair of dates.
+ggplot(growth_long, aes(x, y)) +
+  geom_point(alpha = 0.6, size = 1.2) +
+  geom_smooth(method = "lm", se = TRUE, colour = "grey30") +
+  facet_wrap(~ pair, scales = "free") +
+  labs(x = "Earlier rosette diameter (mm)", y = "Later rosette diameter (mm)")
+```
+
+```{r growth-cor}
+# Correlate each pair of diameters.
+data.frame(
+  Pair = c("Apr 2023 to Sep 2023", "Sep 2023 to Apr 2024"),
+  n    = c(nrow(growth_1), nrow(growth_2)),
+  r    = round(c(cor(growth_1$Diam_mm, growth_1$sep23_diam_mm),
+                 cor(growth_2$sep23_diam_mm, growth_2$apr_24_diam_mm)), 2),
+  p    = signif(c(cor.test(growth_1$Diam_mm, growth_1$sep23_diam_mm)$p.value,
+                  cor.test(growth_2$sep23_diam_mm, growth_2$apr_24_diam_mm)$p.value), 3)
+) |> kable(caption = "Correlation between successive rosette diameter measurements.")
+```
+
+# Summary
+
+Size predicts survival, and the threshold tightens as the experiment goes on: survivors sit at the 61st size percentile after the first winter and at the 71st after two seasons. The pattern is visible from two independent baseline measurements, leaf area before transplanting and rosette diameter the following April, and it holds through two opposite stresses, the spring drought and the winter flood. Bolting tracks June survival very closely but predicts nothing beyond it. Clearing competitors raised survival sharply without making the rosettes larger, which points at competition acting on survival through something other than spring rosette size.
+
+```{r session}
+# Record the R and package versions used to produce this document.
+sessionInfo()
+```

@@ -1,0 +1,404 @@
+---
+title: "Field survival in the B4 experiment: what predicts which plants live?"
+subtitle: "Season 1, October 2022 to June 2023"
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    number-sections: true
+    code-fold: true
+    code-tools: true
+    fig-width: 7
+    fig-height: 4.5
+    embed-resources: true
+    theme: cosmo
+execute:
+  warning: false
+  message: false
+editor: source
+---
+
+```{r setup}
+#| include: false
+# Install once if needed:
+# install.packages(c("lme4","emmeans","ggplot2","ggsignif","dplyr","knitr"))
+library(lme4)
+library(emmeans)
+library(ggplot2)
+library(ggsignif)
+library(dplyr)
+library(knitr)
+
+# Figures are written here next to the .qmd, and also embedded in the HTML.
+knitr::opts_chunk$set(dev = c("svg", "png"), dpi = 300, fig.path = "figures/")
+
+theme_set(theme_bw(base_size = 12))
+
+geno_cols <- c("A.nem" = "tomato", "A.sag" = "skyblue", "F3" = "#B57EDC")  # lavender
+```
+
+# Field survival: data overview
+
+In the field experiment, plants were scored over their first autumn, winter and spring. Survival was scored. Here, three predictors for survival are examined: seedling size, bolting, and competitor removal
+
+The analysis draws on two data files. **`Pheno_Block1to6.csv`** is the first season (2022/2023): one row per transplanted plant in blocks 1–6, with seedling size, bolting, competitor treatment, genotype, and whether it was alive at each check : this is the main table. **`Pheno_season2_23_24.csv`** is the smaller follow-up of the next season (2023/2024): the plants that were still alive going into the second year, tracked through the winter flood, with rosette and bolt measurements taken into 2024. As far as I understand them, the first is the full transplant survival experiment and the second is the second-year fate of its survivors.
+
+```{r load}
+df <- read.csv("data/field/Pheno_Block1to6.csv",
+               stringsAsFactors = FALSE)
+
+# Genotype: two parent species and the hybrids. I keep the parents first so they
+# are easy to compare against the hybrids.
+df$Genotype     <- factor(df$Genotype, levels = c("A.nem", "A.sag", "F3"))
+df$Block        <- factor(df$Block)
+df$Fam          <- factor(df$Fam)
+# Comp_rm: "no" means the competitors around the plant were removed,
+# "yes" means they were left in place.
+df$Comp_removed <- ifelse(df$Comp_rm == "no", 1L, 0L)
+# Bolt_order is empty for plants that never bolted, so a plant has bolted = 1
+# only if it has a bolting record.
+df$bolted       <- as.integer(!is.na(df$Bolt_order))
+```
+
+## The data in one look
+
+```{r glance}
+data.frame(
+  Thing = c("Plants in total", "Families", "Blocks scored",
+            "Alive in February 2023", "Alive in June 2023",
+            "Hybrids (F3)", "A. nemorensis", "A. sagittata"),
+  Count = c(nrow(df), nlevels(df$Fam), nlevels(df$Block),
+            sum(df$surv_Feb23), sum(df$surv_june23),
+            sum(df$Genotype == "F3"), sum(df$Genotype == "A.nem"),
+            sum(df$Genotype == "A.sag"))
+) |> kable()
+```
+
+So most plants did not make it to June. The question is whether the survivors were a random subset, or whether something about them predicted that they would live.
+
+## Setting up the models
+
+Plants were grown in six **blocks** , and some patches are simply better than others, so plants in a good patch survive more regardless of anything about the plant itself. Plants also belong to **families** (siblings from the same mother), and siblings resemble each other, so they are not independent data points.
+
+When I write a model below as, for example, `surv_june23 ~ leafarea_Oct22 + Genotype + (1 | Block) + (1 | Fam)`, here we test if leaf area predict survival, on top of genotype. The two terms in brackets, `(1 | Block)` and `(1 | Fam)`, are there to soak up the block-to-block and family-to-family differences so they do not get mistaken for a real effect of size. In other words: *"let each block and each family have its own baseline survival, and tell me whether size still matters after that."* This kind of model is a logistic mixed model, because the outcome is yes/no (survived or not).
+
+# Did bigger seedlings survive better?
+
+> **Question:** were the plants that survived to June already larger as seedlings the previous autumn?
+
+Seedling size was measured as leaf area in October 2022, before transplanting, so it is a clean "before" measurement for every plant. The values are right-skewed: most seedlings are small and a few are much larger, with a long tail of big outliers. Because of that skew I use a **Wilcoxon rank-sum test** for the simple comparison on the figure (it compares the two groups by rank and does not assume a normal distribution), and the logistic mixed model for the proper test.
+
+```{r fig-leafarea}
+#| label: fig-leafarea
+#| fig-cap: "Seedling leaf area in October 2022 for plants that died (0) versus survived (1) to June 2023, shown separately for each genotype. P-values are Wilcoxon rank-sum tests within each genotype."
+ggplot(df, aes(factor(surv_june23), leafarea_Oct22)) +
+  geom_boxplot(aes(fill = factor(surv_june23)), outlier.size = 0.5) +
+  geom_signif(comparisons = list(c("0", "1")),
+              test = "wilcox.test",
+              map_signif_level = FALSE,    # show the actual p-value
+              textsize = 3.3, tip_length = 0.01, margin_top = 0.04) +
+  facet_wrap(~ Genotype) +
+  scale_fill_manual(values = c("0" = "grey75", "1" = "grey45"), guide = "none") +
+  scale_y_continuous(expand = expansion(mult = c(0.02, 0.12))) +
+  labs(x = "Survived to June 2023 (0 = no, 1 = yes)",
+       y = expression("Seedling leaf area, Oct 2022 (mm"^2*")"))
+```
+
+In all three genotypes the survivors were the larger seedlings. The difference is very clear in the hybrids, where there are thousands of plants; it is also clear in the parents: *A. sagittata*; and it points the same way in *A. nemorensis* but is only borderline there, simply because there are few plants (126) to work with.
+
+```{r leaf-model}
+m_leaf <- glmer(surv_june23 ~ leafarea_Oct22 + Genotype + (1 | Block) + (1 | Fam),
+                data = df, family = binomial,
+                control = glmerControl(optimizer = "bobyqa"))
+kable(round(summary(m_leaf)$coefficients, 4),
+      caption = "Logistic mixed model: survival to June explained by seedling leaf area and genotype, allowing for block and family differences.")
+```
+
+The model agrees with the picture: leaf area has a clear positive effect on the odds of surviving, after accounting for block, family and genotype.
+
+## A more intuitive view of the same thing
+
+> **Question:** for a seedling of a given size, what was its actual chance of surviving?
+
+The boxplot shows that survivors were bigger, but it does not say *how much* size changes the odds. The plot below does: each plant sits on the bottom line (died, 0) or the top line (survived, 1), and the curve is the fitted probability of survival across the size range, one curve per genotype. The grey band is the 95% confidence interval, so it is narrow where there were many plants and wider where data is sparse.
+
+```{r fig-logistic}
+#| label: fig-logistic
+#| fig-cap: "Probability of surviving to June as a function of seedling leaf area, fitted separately per genotype. Each point is one plant, placed at 0 (died) or 1 (survived) and spread horizontally only; curves are logistic fits."
+glm_p <- df |>
+  group_by(Genotype) |>
+  summarise(p = coef(summary(glm(surv_june23 ~ leafarea_Oct22, family = binomial)))[2, 4],
+            .groups = "drop") |>
+  mutate(lab = paste0(Genotype, ": p ",
+                      ifelse(p < 0.001, formatC(p, format = "e", digits = 1),
+                                        formatC(p, format = "f", digits = 3))))
+
+ggplot(df, aes(leafarea_Oct22, surv_june23, colour = Genotype)) +
+  geom_jitter(width = 0.15, height = 0, alpha = 0.12, size = 0.6) +
+  geom_smooth(method = "glm", method.args = list(family = "binomial"),
+              se = TRUE, linewidth = 1) +
+  annotate("text", x = max(df$leafarea_Oct22) * 0.55, y = c(0.30, 0.22, 0.14),
+           hjust = 0, size = 3.3, label = glm_p$lab,
+           colour = geno_cols[as.character(glm_p$Genotype)]) +
+  scale_colour_manual(values = geno_cols) +
+  scale_y_continuous(breaks = c(0, 0.25, 0.5, 0.75, 1)) +
+  labs(x = expression("Seedling leaf area, Oct 2022 (mm"^2*")"),
+       y = "Probability of survival to June 2023", colour = "Genotype")
+
+#save as svg
+glm_p <- 
+```
+
+Survival rises steadily with size in every genotype. At any given size the *A. sagittata* line sits highest and the hybrid line lowest, which is the same ranking seen in the next section.
+
+# Did the genotypes survive at different rates?
+
+> **Question:** were parents or hybrids more likely to survive overall?
+
+```{r fig-geno}
+#| label: fig-geno
+#| fig-cap: "Proportion of plants surviving to June 2023 by genotype. Error bars are 95% confidence intervals; the p-value is a chi-square test of survival across the three genotypes."
+geno_surv <- df |>
+  group_by(Genotype) |>
+  summarise(surv = mean(surv_june23), n = n(),
+            se = sqrt(surv * (1 - surv) / n), .groups = "drop") |>
+  mutate(lo = pmax(0, surv - 1.96 * se), hi = surv + 1.96 * se)
+
+p_geno <- chisq.test(table(df$Genotype, df$surv_june23))$p.value
+
+ggplot(geno_surv, aes(Genotype, surv, fill = Genotype)) +
+  geom_col(width = 0.65) +
+  geom_errorbar(aes(ymin = lo, ymax = hi), width = 0.2) +
+  geom_text(aes(label = paste0("n = ", n), y = hi + 0.025), size = 3.3) +
+  scale_fill_manual(values = geno_cols, guide = "none") +
+  # p-value parked in clear space at top-left, well above the tallest CI + label
+  annotate("text", x = 0.7, y = 0.8, hjust = 0,
+           label = paste0("chi-square p = ", signif(p_geno, 3)), size = 3.5) +
+  scale_y_continuous(limits = c(0, 0.82), expand = expansion(mult = c(0, 0.02))) +
+  labs(x = NULL, y = "Survival to June 2023")
+```
+
+About half of *A. sagittata* survived, a third of *A. nemorensis*, and under a quarter of the hybrids. The difference between genotypes is strong.
+
+```{r geno-emmeans}
+# Survival per genotype after adjusting for seedling size, block and family
+emmeans(m_leaf, ~ Genotype, type = "response")
+```
+
+# Did bolting relate to survival?
+
+> **Question:** were plants that bolted more likely to be alive in June?
+
+A plant "bolted" if it sent up a flowering stem during the season; `Bolt_order` records roughly when, and is empty for plants that never bolted. Here the comparison is just bolted versus not, against survival, so both are yes/no and a **chi-square test** is the right tool (it asks whether the two yes/no variables are associated).
+
+```{r bolt-table}
+tab <- table(Bolted = df$bolted, Survived = df$surv_june23)
+kable(addmargins(tab),
+      caption = "Counts of plants by whether they bolted (rows) and whether they survived to June (columns).")
+ct <- chisq.test(tab)
+```
+
+```{r fig-bolting}
+#| label: fig-bolting
+#| fig-cap: "Survival to June 2023 for plants that did not bolt versus plants that bolted, by genotype. The p-value is a chi-square test on the full table (bolted vs survived)."
+df |>
+  group_by(Genotype, bolted) |>
+  summarise(surv = mean(surv_june23), n = n(), .groups = "drop") |>
+  ggplot(aes(factor(bolted), surv, fill = Genotype)) +
+  geom_col(position = position_dodge(0.8), width = 0.7) +
+  scale_fill_manual(values = geno_cols) +
+  annotate("text", x = 0.6, y = 1.0, hjust = 0,
+           label = paste0("chi-square p = ", signif(ct$p.value, 3)), size = 3.5) +
+  scale_y_continuous(limits = c(0, 1.05), expand = expansion(mult = c(0, 0.02))) +
+  labs(x = "Bolted by June 2023 (0 = no, 1 = yes)",
+       y = "Survival to June 2023", fill = "Genotype")
+```
+
+Bolting and survival go strongly together: about `r sprintf("%.0f%%", 100*mean(df$surv_june23[df$bolted==1]))` of plants that bolted were alive in June, against only `r sprintf("%.0f%%", 100*mean(df$surv_june23[df$bolted==0]))` of plants that did not bolt.
+
+So a plant that was healthy enough to bolt was healthy enough to survive. Just like the size. So this is best read as a strong association rather than proof that bolting itself caused survival...?
+
+# Did removing competitors help?
+
+> **Question:** did plants whose neighbouring competitors were removed survive better, or grow larger?
+
+Only a small set of plants had their competitors removed (86 of them), against nearly 3,000 left with competition, so this is a weak comparison in itself...
+
+```{r comp}
+df |> group_by(Comp_rm) |>
+  summarise(survival = mean(surv_june23), n = n()) |>
+  kable(caption = "Survival to June by whether competitors were removed (no = removed, yes = left in place).")
+```
+
+```{r comp-diam}
+sub_diam <- df[!is.na(df$Diam_mm), ]
+sub_diam |> group_by(Comp_rm) |>
+  summarise(mean_diameter = round(mean(Diam_mm), 1),
+            sd = round(sd(Diam_mm), 1), n = n()) |>
+  kable(caption = "April rosette diameter by competitor removal.")
+tt <- t.test(Diam_mm ~ Comp_rm, data = sub_diam)
+```
+
+The plants with competitors removed survived at a much higher rate, but their rosettes were no larger (the diameter difference is tiny and not significant, t-test p = `r round(tt$p.value, 2)`). Because so few plants were in the removal group, and they were not a random sample, I would read this only as a hint that competition matters, not as a measured effect...
+
+# Season 1 summary
+
+Bigger seedlings survived better, in every genotype. The genotypes also differed: *A. sagittata* survived best and the hybrids worst. Bolting tracked survival very closely, but the two were measured over the same period so they are hard to separate. Removing competitors went with better survival, but on too few plants to lean on.
+
+# Season 2: surviving the winter flood (2023 to 2024)
+
+Everything above was the first season, where the main killer was the spring drought. The plants that came through it were followed into a second season with a very different stress: the meadow floods over winter. This section asks the same kind of question for that second year.
+
+```{r load-s2}
+s2 <- read.csv("data/field/Pheno_season2_23_24.csv",
+               stringsAsFactors = FALSE)
+# Aug_23 = alive going into the season (all of them, by definition).
+# Feb_24 = alive after the winter flood. This is the outcome.
+# sep23_diam_mm = rosette diameter in September 2023, measured BEFORE the flood.
+# The 2024 height and diameter columns are measured AFTER the flood, so they
+# describe the survivors but cannot be used to predict who survived.
+```
+
+This table has 123 plants and no genotype column, so the genotype colours are not used here. (Most of these plants could be matched back to their season-1 genotype by position, but that join is left for later.)
+
+```{r s2-glance}
+data.frame(
+  Thing = c("Plants followed into season 2", "Alive after the flood (Feb 2024)",
+            "Died over the flood", "Had a September 2023 diameter recorded"),
+  Count = c(nrow(s2), sum(s2$Feb_24), sum(s2$Feb_24 == 0),
+            sum(!is.na(s2$sep23_diam_mm)))
+) |> kable()
+```
+
+About three-quarters of the plants survived the flood, so unlike season 1 the deaths are the minority here. That also means the comparison rests on a smaller group (`r sum(s2$Feb_24 == 0)` plants that died), so the result is real but should be read as a first look rather than a strongly powered test...
+
+> **Question:** were the plants that survived the winter flood already larger (bigger rosettes in September, before the flood) than the ones that died?
+
+September diameter is mildly right-skewed, so I again use a **Wilcoxon rank-sum test** for the comparison rather than one that assumes a normal distribution.
+
+```{r fig-diam}
+#| label: fig-diam
+#| fig-cap: "Rosette diameter in September 2023 (before the flood) for plants that died versus survived to February 2024. P-value is a Wilcoxon rank-sum test."
+s2d <- s2[!is.na(s2$sep23_diam_mm), ]
+ggplot(s2d, aes(factor(Feb_24), sep23_diam_mm)) +
+  geom_boxplot(aes(fill = factor(Feb_24)), outlier.size = 0.5, width = 0.6) +
+  geom_jitter(width = 0.12, alpha = 0.3, size = 0.7) +
+  geom_signif(comparisons = list(c("0", "1")), test = "wilcox.test",
+              map_signif_level = FALSE, textsize = 3.3, tip_length = 0.01,
+              margin_top = 0.05) +
+  scale_fill_manual(values = c("0" = "grey75", "1" = "grey45"), guide = "none") +
+  scale_y_continuous(expand = expansion(mult = c(0.02, 0.12))) +
+  labs(x = "Survived the flood to February 2024 (0 = no, 1 = yes)",
+       y = "Rosette diameter, September 2023 (mm)")
+```
+
+The flood survivors had clearly larger rosettes the previous September: on average about `r round(mean(s2$sep23_diam_mm[s2$Feb_24==1], na.rm=TRUE),0)` mm against `r round(mean(s2$sep23_diam_mm[s2$Feb_24==0], na.rm=TRUE),0)` mm for those that died. So the "bigger plants survive" pattern from season 1 holds for the flood too, even though the stress is the opposite kind.
+
+```{r s2-model}
+# Simple logistic regression (no block/family structure needed here: the season-2
+# set is small and not organised by family the way season 1 was).
+m_s2 <- glm(Feb_24 ~ sep23_diam_mm, data = s2, family = binomial)
+kable(round(summary(m_s2)$coefficients, 4),
+      caption = "Logistic regression: surviving the flood explained by September 2023 rosette diameter.")
+```
+
+> **Question:** how did the survivors do the following spring?
+
+The 2024 measurements come after the flood, so they cannot predict survival, but they do show that the plants which made it through were growing and many went on to bolt the next spring.
+
+```{r fig-diam-after}
+#| label: fig-diam-after
+#| fig-cap: "Rosette diameter in September 2023 versus April 2024 for the plants that survived the flood. The line is a simple linear fit."
+surv <- s2[s2$Feb_24 == 1 & !is.na(s2$apr_24_diam_mm) & !is.na(s2$sep23_diam_mm), ]
+rp <- cor.test(surv$sep23_diam_mm, surv$apr_24_diam_mm)
+ggplot(surv, aes(sep23_diam_mm, apr_24_diam_mm)) +
+  geom_point(alpha = 0.5) +
+  geom_smooth(method = "lm", se = TRUE, colour = "#B57EDC") +
+  annotate("text", x = min(surv$sep23_diam_mm),
+           y = max(surv$apr_24_diam_mm) * 1.05,
+           label = paste0("r = ", round(rp$estimate, 2),
+                          ", p = ", signif(rp$p.value, 2)),
+           hjust = 0, size = 3.5) +
+  scale_y_continuous(expand = expansion(mult = c(0.02, 0.1))) +
+  labs(x = "Rosette diameter, September 2023 (mm)",
+       y = "Rosette diameter, April 2024 (mm)")
+```
+
+# Season 2 summary
+
+Of the plants that survived the first-year drought, about three-quarters also survived the winter flood. The ones that came through were, again, the larger plants beforehand: rosette size in September predicted flood survival. This is the same direction as season 1 and is reassuring, but it rests on a smaller sample, so I would describe it as a consistent second line of evidence rather than a standalone result..
+
+########################### 
+
+# Figure of the sites
+
+########################### 
+
+```{r session}
+#| label: fig-sitemap
+#| fig-cap: "Study sites along the Rhine floodplain in Hessen, Germany. The two natural-population sites (B = Riedwiesen von Wächterstadt; D = Bruderlöcher) are monitored by Hölzel and Otte (2004). The experimental field site is also shown. Inset: location within Germany."
+#| fig-width: 8
+#| fig-height: 6
+
+# install.packages(c("sf","ggplot2","ggspatial","rnaturalearth","rnaturalearthdata","cowplot","prettymapr"))
+library(sf)
+library(ggplot2)
+library(ggspatial)
+library(rnaturalearth)
+library(cowplot)
+
+dms <- function(d, m, s) d + m/60 + s/3600
+
+sites <- data.frame(
+  label = c("B", "D", "Exp"),
+  name  = c("Riedwiesen von Wächterstadt", "Bruderlöcher", "Experimental site"),
+  lat   = c(dms(49, 51, 35.7), dms(49, 50,  6.8), dms(49, 47, 25.4)),
+  lon   = c(dms( 8, 23, 16.6), dms( 8, 25, 34.8), dms( 8, 25, 32.2)),
+  col   = c("#FF8C00", "#1B7837", "#6A3D9A")
+)
+sites_sf <- st_as_sf(sites, coords = c("lon","lat"), crs = 4326)
+
+pad <- 0.025
+bbox <- c(xmin = min(sites$lon) - pad, xmax = max(sites$lon) + pad,
+          ymin = min(sites$lat) - pad, ymax = max(sites$lat) + pad)
+
+main <- ggplot(sites_sf) +
+  annotation_map_tile(type = "osm", zoom = 12, progress = "none") +
+  geom_sf(aes(colour = label), size = 4) +
+  geom_sf_text(aes(label = label), nudge_x = 0.006, nudge_y = 0.004,
+               fontface = "bold", size = 5) +
+  scale_colour_manual(values = setNames(sites$col, sites$label), guide = "none") +
+  coord_sf(xlim = c(bbox["xmin"], bbox["xmax"]),
+           ylim = c(bbox["ymin"], bbox["ymax"]), expand = FALSE) +
+  annotation_scale(location = "bl") +
+  annotation_north_arrow(location = "tr", style = north_arrow_minimal()) +
+  theme_minimal(base_size = 11) +
+  labs(x = NULL, y = NULL)
+
+germany    <- ne_countries(country = "Germany", scale = "medium", returnclass = "sf")
+neighbours <- ne_countries(continent = "Europe", scale = "medium", returnclass = "sf")
+
+inset <- ggplot() +
+  geom_sf(data = neighbours, fill = "grey95", colour = "grey70", linewidth = 0.2) +
+  geom_sf(data = germany,    fill = "grey80", colour = "grey30", linewidth = 0.3) +
+  geom_point(aes(x = mean(sites$lon), y = mean(sites$lat)),
+             colour = "red", size = 2.2) +
+  coord_sf(xlim = c(5.5, 15.5), ylim = c(47, 55.5), expand = FALSE) +
+  theme_void() +
+  theme(panel.background = element_rect(fill = "white", colour = "black", linewidth = 0.4),
+        plot.margin = margin(0, 0, 0, 0))
+
+site_map <- ggdraw(main) +
+  draw_plot(inset, x = 0.74, y = 0.74, width = 0.24, height = 0.24)
+
+# Save to the manuscript Figures folder
+fig_dir <- "figures"
+if (!dir.exists(fig_dir)) dir.create(fig_dir, recursive = TRUE)
+ggsave(file.path(fig_dir, "site_map.png"), site_map,
+       width = 8, height = 6, dpi = 300, bg = "white")
+ggsave(file.path(fig_dir, "site_map.svg"), site_map,
+       width = 8, height = 6, bg = "white")   # vector version for the manuscript
+
+site_map   # this is what renders inline in the HTML
+
+```

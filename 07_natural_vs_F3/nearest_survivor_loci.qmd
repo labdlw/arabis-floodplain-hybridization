@@ -1,0 +1,393 @@
+---
+title: "Do natural hybrids resemble F3 field survivors at the field GWAS loci?"
+date: today
+format:
+  html:
+    toc: true
+    code-fold: true
+    embed-resources: true
+execute:
+  warning: false
+  message: false
+---
+
+## Question
+
+Does survival in the field experiment reflect survival in nature? If it does, natural hybrids from the Rhine hybridization hotspot should carry the genotypes that survived in the field more often than expected by chance.
+
+Two tests are run at each locus mapped by the field GWAS (bolting order, rosette diameter), then with all loci pooled. All other regions of the genome are masked.
+
+- **Test 1 – nearest survivor.** For each natural hybrid, the genetic distance to its closest F3 survivor, compared with its closest plant in random sets of F3 plants of the same size.
+- **Test 2 – survival of matching genotypes.** For each natural hybrid, the survival rate of the F3 plants that carry the same genotype at the locus, compared with random survival labels.
+
+## Settings
+
+```{r settings}
+# Folder holding the genotype object and the hybrid-index table.
+DATA_DIR <- "."
+# Folder holding the field GWAS outputs (GEMMA .assoc.txt files).
+GWAS_DIR <- "gwas_results"
+# GWAS output file of each trait.
+GWAS_FILES <- c("Bolting order" = "trait1_GWAS.assoc.txt", "Rosette diameter" = "trait4_GWAS.assoc.txt")
+# FDR below which a SNP is a candidate.
+FDR_CUTOFF <- 0.3
+# Candidates closer than this (bp) form one locus.
+MERGE_BP <- 1e6
+# Window kept on each side of a locus peak (bp).
+HALF_WINDOW <- 5e5
+# Loci with fewer SNPs are listed but not tested.
+MIN_SNPS <- 50
+# Number of random draws.
+N_DRAWS <- 500
+# Hybrid-index ranges: set A (F1-like and admixed hybrids); set B (the other hybrids, i.e. backcrosses).
+# Plants outside SET_B look like a parental species and are excluded.
+SET_A <- c(0.30, 0.70)
+SET_B <- c(0.05, 0.95)
+# Seed so the random draws can be repeated.
+SEED <- 1
+# Packages.
+suppressPackageStartupMessages({ library(adegenet); library(ggplot2) })
+```
+
+## Field GWAS loci
+
+```{r gwas-loci}
+# Read one GEMMA output and return one row per locus (top SNP of each group of candidates).
+call_loci <- function(file, trait) {
+  # Association results of all SNPs.
+  a <- read.delim(file.path(GWAS_DIR, file))
+  # Benjamini-Hochberg FDR.
+  a$FDR <- p.adjust(a$p_wald, method = "BH")
+  # Candidate SNPs, ordered along the genome.
+  a <- a[a$FDR < FDR_CUTOFF, ]
+  a <- a[order(a$chr, a$ps), ]
+  # New locus at each new chromosome or gap larger than MERGE_BP.
+  a$locus <- cumsum(c(TRUE, diff(a$ps) > MERGE_BP | diff(a$chr) != 0))
+  # Top SNP of each locus.
+  top <- do.call(rbind, lapply(split(a, a$locus), function(d) d[which.min(d$p_wald), ]))
+  data.frame(Trait = trait, Chr = top$chr, Peak_bp = top$ps, P = signif(top$p_wald, 2), FDR = signif(top$FDR, 2))
+}
+# Loci of both traits.
+loci <- do.call(rbind, Map(call_loci, GWAS_FILES, names(GWAS_FILES)))
+rownames(loci) <- NULL
+# Short locus name.
+loci$Locus <- paste0(ifelse(loci$Trait == "Bolting order", "Bolting", "Diameter"), " chr", loci$Chr, " ", round(loci$Peak_bp / 1e6, 2), " Mb")
+```
+
+```{r genotypes}
+# Genotypes of all F3 plants and natural plants at the diagnostic SNPs.
+pre <- readRDS(file.path(DATA_DIR, "precomputed.rds"))
+# Dosage 0/1/2: count of the first allele of each SNP.
+G <- pre$genind_full@tab[, !duplicated(pre$genind_full@loc.fac)]
+colnames(G) <- locNames(pre$genind_full)
+# Chromosome and position of each SNP (names are "chr_position").
+snp_chr <- as.integer(sub("_.*", "", colnames(G)))
+snp_pos <- as.numeric(sub(".*_", "", colnames(G)))
+# F3 survivors and all F3 plants.
+surv <- pre$survivors
+f3 <- c(surv, pre$non_survivors)
+# SNPs inside each locus window, and their number.
+loci_snps <- lapply(seq_len(nrow(loci)), function(i) which(snp_chr == loci$Chr[i] & abs(snp_pos - loci$Peak_bp[i]) <= HALF_WINDOW))
+names(loci_snps) <- loci$Locus
+loci$SNPs <- lengths(loci_snps)
+loci$Tested <- ifelse(loci$SNPs >= MIN_SNPS, "yes", "no, too few SNPs")
+# Loci that are tested.
+tested <- loci$Locus[loci$SNPs >= MIN_SNPS]
+# Table.
+knitr::kable(loci[, c("Locus", "Trait", "Chr", "Peak_bp", "P", "FDR", "SNPs", "Tested")],
+             caption = paste0("Field GWAS loci (FDR < ", FDR_CUTOFF, ") and diagnostic SNPs within ±", HALF_WINDOW / 1e3, " kb of each peak."))
+cat("F3 plants:", length(f3), "| survivors:", length(surv), "| natural plants:", length(pre$hybrids), "\n")
+```
+
+## Natural hybrids tested
+
+```{r hybrids}
+# Whole-genome hybrid index (0 = A. nemorensis, 1 = A. sagittata) of the natural plants.
+hi <- read.delim(file.path(DATA_DIR, "individuals_kept.tsv"))[, c("sample", "HI")]
+hi <- hi[hi$sample %in% pre$hybrids, ]
+# Set A: F1-like and admixed hybrids. Set B: the other hybrids (backcrosses). The two sets do not overlap.
+in_a <- hi$HI >= SET_A[1] & hi$HI <= SET_A[2]
+in_b <- hi$HI >= SET_B[1] & hi$HI <= SET_B[2] & !in_a
+set_a <- hi$sample[in_a]
+set_b <- hi$sample[in_b]
+# Table of all natural plants.
+hi$Set <- ifelse(in_a, "A", ifelse(in_b, "B", "excluded (parent-like)"))
+knitr::kable(hi[order(hi$HI), ], digits = 3, row.names = FALSE,
+             caption = paste0("Set A: F1-like and admixed hybrids, hybrid index ", SET_A[1], "–", SET_A[2], " (n = ", length(set_a), "); set B: other hybrids (backcrosses), hybrid index ", SET_B[1], "–", SET_B[2], " (n = ", length(set_b), ")."))
+```
+
+## Genotype at each locus
+
+Within a ±500 kb window the plants fall into three groups: homozygous for one species, heterozygous, or homozygous for the other. Each plant is assigned to one group from its mean dosage over the window.
+
+```{r states}
+# Which dosage means A. sagittata: compare the sagittata-like natural plants with the rest.
+sag_like <- hi$sample[hi$HI > 0.95]
+sag_is_2 <- mean(G[sag_like, ]) > 1
+# Genotype group of every plant at one locus.
+state_at <- function(snps) {
+  d <- rowMeans(G[, snps, drop = FALSE], na.rm = TRUE)
+  if (!sag_is_2) d <- 2 - d
+  factor(cut(d, c(-Inf, 0.5, 1.5, Inf), labels = c("nem/nem", "nem/sag", "sag/sag")))
+}
+states <- sapply(tested, function(l) as.character(state_at(loci_snps[[l]])))
+rownames(states) <- rownames(G)
+# Survival of F3 plants by genotype group, and how many natural hybrids carry each group.
+tab_states <- do.call(rbind, lapply(tested, function(l) {
+  s <- factor(states[f3, l], levels = c("nem/nem", "nem/sag", "sag/sag"))
+  n <- table(s); k <- table(s[f3 %in% surv])
+  data.frame(Locus = l, Genotype = names(n), F3_plants = as.vector(n), Survivors = as.vector(k),
+             Survival_rate = round(as.vector(k) / as.vector(n), 3),
+             Set_A_hybrids = as.vector(table(factor(states[set_a, l], levels = levels(s)))),
+             Set_B_hybrids = as.vector(table(factor(states[set_b, l], levels = levels(s)))))
+}))
+knitr::kable(tab_states, row.names = FALSE, caption = "F3 survival and natural hybrids by genotype at each locus.")
+```
+
+```{r states-figure, fig.width = 10, fig.height = 5}
+# Survival rate per genotype group; bars labelled with survivors / F3 plants and the number of natural hybrids per set.
+ts <- tab_states
+ts$Bar_label <- paste0(ts$Survivors, "/", ts$F3_plants)
+ts$Hyb_label <- paste0("A: ", ts$Set_A_hybrids, "  B: ", ts$Set_B_hybrids)
+ggplot(ts, aes(Genotype, Survival_rate)) +
+  geom_col(fill = "grey70") +
+  geom_text(aes(label = Bar_label), vjust = -0.3, size = 3) +
+  geom_text(aes(y = -0.025, label = Hyb_label), size = 2.7) +
+  geom_hline(yintercept = length(surv) / length(f3), linetype = "dashed") +
+  facet_wrap(~ Locus, nrow = 1) +
+  labs(title = "F3 field survival by genotype at each field GWAS locus",
+       subtitle = paste0("Genotype of each plant from its mean dosage over the diagnostic SNPs within +/- ", HALF_WINDOW / 1e3,
+                         " kb of the locus peak. Numbers on bars: survivors / F3 plants.\n",
+                         "Below bars: number of natural hybrids with that genotype in set A (F1-like and admixed, n = ", length(set_a),
+                         ") and set B (backcrosses, n = ", length(set_b), ")."),
+       x = NULL, y = "F3 survival rate",
+       caption = paste0("Dashed line: overall F3 survival rate (", length(surv), "/", length(f3), ").")) +
+  theme_bw(base_size = 10) + theme(axis.text.x = element_text(angle = 30, hjust = 1), plot.subtitle = element_text(size = 8.5),
+                                   plot.title = element_text(face = "bold"))
+```
+
+## The two tests
+
+```{r tests}
+# Prevosti distance (0-1) from each hybrid (rows) to each F3 plant (columns) at a set of SNPs.
+dist_to_f3 <- function(snps, hybrids)
+  t(sapply(hybrids, function(h) rowMeans(abs(sweep(G[f3, snps, drop = FALSE], 2, G[h, snps])), na.rm = TRUE) / 2))
+# Same random sets of F3 plants for every test, drawn once.
+set.seed(SEED)
+draws <- replicate(N_DRAWS, sample(f3, length(surv)), simplify = FALSE)
+# One-sided p-value: share of draws at least as extreme as the observed value.
+p_low  <- function(obs, null) (1 + sum(null <= obs)) / (length(null) + 1)
+p_high <- function(obs, null) (1 + sum(null >= obs)) / (length(null) + 1)
+
+# Test 1: mean distance of each hybrid to its nearest survivor, versus nearest plant in random sets.
+test1 <- function(snps, hybrids) {
+  d <- dist_to_f3(snps, hybrids)
+  near <- function(set) mean(apply(d[, set, drop = FALSE], 1, min))
+  obs <- near(surv); null <- sapply(draws, near)
+  c(Observed = obs, Expected = mean(null), P = p_low(obs, null))
+}
+# Test 2: mean survival rate of the F3 plants sharing each hybrid's genotype, versus random survival labels.
+test2 <- function(loc, hybrids) {
+  rate <- function(set) {
+    # Survival rate per genotype group when "set" are the survivors.
+    r <- tapply(f3 %in% set, states[f3, loc], mean)
+    # Average over hybrids of the rate of their own genotype group.
+    mean(r[states[hybrids, loc]], na.rm = TRUE)
+  }
+  obs <- rate(surv); null <- sapply(draws, rate)
+  c(Observed = obs, Expected = mean(null), P = p_high(obs, null))
+}
+# Pooled test 2: average over loci, same random sets in every locus.
+test2_pooled <- function(hybrids) {
+  rate <- function(set) mean(sapply(tested, function(loc) {
+    r <- tapply(f3 %in% set, states[f3, loc], mean); mean(r[states[hybrids, loc]], na.rm = TRUE) }))
+  obs <- rate(surv); null <- sapply(draws, rate)
+  c(Observed = obs, Expected = mean(null), P = p_high(obs, null))
+}
+# Run both tests for one set of hybrids, per locus and pooled.
+run_set <- function(hybrids, set_name) {
+  t1 <- rbind(t(sapply(tested, function(l) test1(loci_snps[[l]], hybrids))),
+              "All loci pooled" = test1(sort(unique(unlist(loci_snps[tested]))), hybrids))
+  t2 <- rbind(t(sapply(tested, function(l) test2(l, hybrids))), "All loci pooled" = test2_pooled(hybrids))
+  data.frame(Set = set_name, Locus = rownames(t1),
+             T1_nearest_dist_obs = t1[, 1], T1_expected = t1[, 2], T1_P = t1[, 3],
+             T2_survival_obs = t2[, 1], T2_expected = t2[, 2], T2_P = t2[, 3], row.names = NULL)
+}
+res <- rbind(run_set(set_a, paste0("A (n = ", length(set_a), ")")), run_set(set_b, paste0("B (n = ", length(set_b), ")")))
+```
+
+## Results
+
+```{r results}
+knitr::kable(res, digits = 3, row.names = FALSE,
+             caption = paste0("Test 1: mean distance to nearest survivor (lower than expected = hybrids resemble survivors). ",
+                              "Test 2: mean survival rate of F3 plants sharing the hybrid's genotype (higher than expected = hybrids carry surviving genotypes). ",
+                              "Expected: mean of ", N_DRAWS, " random draws; P: one-sided."))
+```
+
+```{r results-figure, fig.width = 10, fig.height = 6}
+# Observed minus expected for both tests, with the one-sided p-value printed next to each point.
+long <- rbind(data.frame(res[, c("Set", "Locus")], Test = "Test 1: distance to nearest survivor\n(below 0 = closer to survivors than chance)",
+                         Difference = res$T1_nearest_dist_obs - res$T1_expected, P = res$T1_P),
+              data.frame(res[, c("Set", "Locus")], Test = "Test 2: survival of F3 plants sharing the hybrid's genotype\n(above 0 = hybrids carry surviving genotypes)",
+                         Difference = res$T2_survival_obs - res$T2_expected, P = res$T2_P))
+long$Label <- sprintf("p = %.2f", long$P)
+ggplot(long, aes(Difference, Locus, shape = Set)) +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  geom_point(size = 2.5, position = position_dodge(width = 0.6)) +
+  geom_text(aes(label = Label), size = 2.6, hjust = -0.25, position = position_dodge(width = 0.6)) +
+  facet_wrap(~ Test, scales = "free_x") +
+  scale_x_continuous(expand = expansion(mult = c(0.08, 0.3))) +
+  labs(title = "Do natural hybrids resemble F3 survivors at the field GWAS loci?",
+       subtitle = paste0("Set A: F1-like and admixed hybrids (n = ", length(set_a), "); set B: backcrosses (n = ", length(set_b), "). ",
+                         "Diagnostic SNPs within +/- ", HALF_WINDOW / 1e3, " kb of each locus; rest of the genome masked.\n",
+                         "Null: ", N_DRAWS, " random sets of ", length(surv), " plants from all ", length(f3),
+                         " F3 plants. One-sided permutation p-values (Test 1: smaller distance; Test 2: higher survival)."),
+       x = "Observed minus expected", y = NULL, shape = "Set") +
+  theme_bw(base_size = 10) + theme(plot.subtitle = element_text(size = 8.5), plot.title = element_text(face = "bold"))
+```
+
+## Genome-wide background
+
+Is the pattern at the GWAS loci special, or does it look the same anywhere in the genome? The genome is cut into consecutive 1 Mb windows, and the Test 2 score is computed in each window the same way as at the loci.
+
+**Score of a window** = for each natural hybrid, the survival rate of the F3 plants that share its genotype in that window, minus the overall F3 survival rate, averaged over hybrids. Above 0: the hybrids carry genotypes that survived better than average in the field. Below 0: they carry genotypes that survived worse.
+
+```{r genome-windows}
+# Consecutive windows of the same width as the locus windows, on every chromosome.
+win_size <- 2 * HALF_WINDOW
+win <- do.call(rbind, lapply(sort(unique(snp_chr)), function(ch) {
+  starts <- seq(0, max(snp_pos[snp_chr == ch]), by = win_size)
+  data.frame(Chr = ch, Start = starts, End = starts + win_size)
+}))
+# SNPs in each window; keep windows with enough SNPs.
+win_snps <- lapply(seq_len(nrow(win)), function(i) which(snp_chr == win$Chr[i] & snp_pos >= win$Start[i] & snp_pos < win$End[i]))
+keep <- lengths(win_snps) >= MIN_SNPS
+win <- win[keep, ]; win_snps <- win_snps[keep]
+# Mark windows that overlap a GWAS locus window, so the background excludes them.
+win$Overlaps_locus <- sapply(seq_len(nrow(win)), function(i)
+  any(loci$Chr == win$Chr[i] & loci$Peak_bp + HALF_WINDOW > win$Start[i] & loci$Peak_bp - HALF_WINDOW < win$End[i]))
+# Overall F3 survival rate.
+base_rate <- length(surv) / length(f3)
+# Score of every natural hybrid (rows) in every window (columns).
+score_matrix <- function(snp_list, hybrids) {
+  sapply(snp_list, function(snps) {
+    st <- as.character(state_at(snps))
+    names(st) <- rownames(G)
+    r <- tapply(f3 %in% surv, st[f3], mean)
+    as.numeric(r[st[hybrids]]) - base_rate
+  })
+}
+# Scores in the genome windows, for both sets of hybrids.
+sm_a <- score_matrix(win_snps, set_a); rownames(sm_a) <- set_a
+sm_b <- score_matrix(win_snps, set_b); rownames(sm_b) <- set_b
+win$Score_A <- colMeans(sm_a, na.rm = TRUE)
+win$Score_B <- colMeans(sm_b, na.rm = TRUE)
+# Scores at the GWAS loci themselves.
+loci_t <- loci[loci$Locus %in% tested, ]
+loci_t$Score_A <- colMeans(score_matrix(loci_snps[tested], set_a), na.rm = TRUE)
+loci_t$Score_B <- colMeans(score_matrix(loci_snps[tested], set_b), na.rm = TRUE)
+# Background windows (not overlapping a locus) and the pooled comparison of the loci with them.
+bg <- win[!win$Overlaps_locus, ]
+loci_t$Pct_bg_A <- sapply(loci_t$Score_A, function(s) round(100 * mean(bg$Score_A <= s)))
+loci_t$Pct_bg_B <- sapply(loci_t$Score_B, function(s) round(100 * mean(bg$Score_B <= s)))
+set.seed(SEED)
+pool <- function(col) {
+  obs <- mean(loci_t[[col]])
+  null <- replicate(N_DRAWS, mean(sample(bg[[col]], nrow(loci_t))))
+  c(Observed = obs, Expected = mean(null), P_higher = p_high(obs, null), P_lower = p_low(obs, null))
+}
+pooled_bg <- rbind("Set A" = pool("Score_A"), "Set B" = pool("Score_B"))
+cat("Genome windows with at least", MIN_SNPS, "SNPs:", nrow(win), "| background windows (not overlapping a locus):", sum(!win$Overlaps_locus), "\n")
+```
+
+```{r genome-scan, fig.width = 11, fig.height = 5}
+# Scores along the genome for both sets, with the GWAS loci as vertical lines.
+set_lab <- c(A = paste0("A: F1-like and admixed (n = ", length(set_a), ")"), B = paste0("B: backcrosses (n = ", length(set_b), ")"))
+scan <- rbind(data.frame(win[, c("Chr", "Start")], Set = set_lab["A"], Score = win$Score_A),
+              data.frame(win[, c("Chr", "Start")], Set = set_lab["B"], Score = win$Score_B))
+ggplot(scan, aes((Start + HALF_WINDOW) / 1e6, Score, linetype = Set)) +
+  geom_hline(yintercept = 0, colour = "grey50") +
+  geom_vline(data = loci_t, aes(xintercept = Peak_bp / 1e6), colour = "firebrick", linewidth = 0.6) +
+  geom_line() +
+  facet_grid(~ Chr, scales = "free_x", space = "free_x") +
+  labs(title = "Do natural hybrids carry field-surviving genotypes, along the whole genome?",
+       subtitle = paste0("Score per ", win_size / 1e6, " Mb window (", nrow(win), " windows with at least ", MIN_SNPS,
+                         " SNPs): survival rate of the F3 plants sharing each hybrid's genotype, minus the overall F3 survival rate, averaged over hybrids.\n",
+                         "Mean score at the ", nrow(loci_t), " GWAS loci versus ", N_DRAWS, " random sets of ", nrow(loci_t),
+                         " other windows: set A p(higher) = ", sprintf("%.2f", pooled_bg["Set A", "P_higher"]),
+                         ", p(lower) = ", sprintf("%.2f", pooled_bg["Set A", "P_lower"]),
+                         "; set B p(higher) = ", sprintf("%.2f", pooled_bg["Set B", "P_higher"]),
+                         ", p(lower) = ", sprintf("%.2f", pooled_bg["Set B", "P_lower"]), "."),
+       x = "Position (Mb)", y = "Survival of matching F3 genotypes\nminus average survival", linetype = NULL,
+       caption = "Red lines: field GWAS loci. Above 0: natural hybrids carry genotypes that survived better than average in the field.") +
+  theme_bw(base_size = 10) + theme(legend.position = "top", plot.subtitle = element_text(size = 8.5), plot.title = element_text(face = "bold"))
+```
+
+```{r genome-heatmap, fig.width = 11, fig.height = 7}
+# The same score for every natural hybrid, one row per hybrid ordered by hybrid index, one panel row per set.
+sm <- rbind(sm_a, sm_b)
+ord <- hi$sample[order(hi$HI)]; ord <- ord[ord %in% rownames(sm)]
+hm <- data.frame(Plant = factor(rep(rownames(sm), ncol(sm)), levels = ord),
+                 Set = rep(ifelse(rownames(sm) %in% set_a, set_lab["A"], set_lab["B"]), ncol(sm)),
+                 Chr = rep(win$Chr, each = nrow(sm)), Mid = rep((win$Start + HALF_WINDOW) / 1e6, each = nrow(sm)),
+                 Score = as.vector(sm))
+ggplot(hm, aes(Mid, Plant, fill = Score)) +
+  geom_tile() +
+  geom_vline(data = loci_t, aes(xintercept = Peak_bp / 1e6), colour = "black", linewidth = 0.4) +
+  scale_fill_gradient2(low = "#b2182b", mid = "white", high = "#2166ac", midpoint = 0, na.value = "grey85") +
+  facet_grid(Set ~ Chr, scales = "free", space = "free") +
+  labs(title = "Score of each natural hybrid along the genome",
+       subtitle = paste0("Per ", win_size / 1e6, " Mb window: survival rate of the F3 plants with the same genotype as the hybrid, minus the overall F3 survival rate (",
+                         length(surv), "/", length(f3), "). Hybrids ordered by whole-genome hybrid index."),
+       x = "Position (Mb)", y = NULL, fill = "Score",
+       caption = "Blue: the hybrid carries a genotype that survived better than average in the field; red: worse. Black lines: field GWAS loci.") +
+  theme_bw(base_size = 9) + theme(plot.subtitle = element_text(size = 8.5), plot.title = element_text(face = "bold"))
+```
+
+### Are the GWAS loci different from the rest of the genome?
+
+Each locus is placed in the distribution of the background windows. The pooled test compares the mean score of the tested loci with `r N_DRAWS` random sets of the same number of background windows.
+
+```{r background-test}
+# Tables (computed above together with the genome windows).
+knitr::kable(loci_t[, c("Locus", "Score_A", "Pct_bg_A", "Score_B", "Pct_bg_B")], digits = 3, row.names = FALSE,
+             caption = "Score at each locus and its percentile among background windows (100 = hybrids carry the best-surviving genotypes of the genome; 0 = the worst).")
+knitr::kable(pooled_bg, digits = 3,
+             caption = paste0("Mean score of the GWAS loci versus ", N_DRAWS, " random sets of ", nrow(loci_t), " background windows (one-sided p-values in both directions)."))
+```
+
+```{r background-figure, fig.width = 10, fig.height = 5.5}
+# Distribution of background window scores, with each locus marked and labelled with its percentile.
+panel <- c("Set A" = paste0(set_lab["A"], "\npooled loci: p(higher) = ", sprintf("%.2f", pooled_bg["Set A", "P_higher"]), ", p(lower) = ", sprintf("%.2f", pooled_bg["Set A", "P_lower"])),
+           "Set B" = paste0(set_lab["B"], "\npooled loci: p(higher) = ", sprintf("%.2f", pooled_bg["Set B", "P_higher"]), ", p(lower) = ", sprintf("%.2f", pooled_bg["Set B", "P_lower"])))
+bgl <- rbind(data.frame(Set = panel["Set A"], Score = bg$Score_A), data.frame(Set = panel["Set B"], Score = bg$Score_B))
+# Ordinal suffix for percentiles (1st, 2nd, 3rd, 4th ...).
+ord_pct <- function(x) paste0(x, ifelse(x %% 100 %in% 11:13, "th", c("th", "st", "nd", "rd", rep("th", 6))[x %% 10 + 1]), " percentile")
+lol <- rbind(data.frame(Set = panel["Set A"], Score = loci_t$Score_A, Label = paste0(loci_t$Locus, " (", ord_pct(loci_t$Pct_bg_A), ")")),
+             data.frame(Set = panel["Set B"], Score = loci_t$Score_B, Label = paste0(loci_t$Locus, " (", ord_pct(loci_t$Pct_bg_B), ")")))
+ggplot(bgl, aes(Score)) +
+  geom_histogram(bins = 40, fill = "grey75", colour = "white") +
+  geom_vline(data = lol, aes(xintercept = Score), colour = "firebrick") +
+  geom_text(data = lol, aes(x = Score, y = Inf, label = Label), angle = 90, hjust = 1.05, vjust = -0.4, size = 2.6, colour = "firebrick") +
+  facet_wrap(~ Set, scales = "free") +
+  labs(title = "Are the field GWAS loci different from the rest of the genome?",
+       subtitle = paste0("Grey: score of ", nrow(bg), " background windows of ", win_size / 1e6, " Mb that do not overlap a locus. Red: GWAS loci, with their percentile among the background windows.\n",
+                         "Pooled test: mean score of the ", nrow(loci_t), " loci versus ", N_DRAWS, " random sets of ", nrow(loci_t), " background windows (one-sided, both directions)."),
+       x = "Score (survival of matching F3 genotypes minus average survival)", y = "Background windows") +
+  theme_bw(base_size = 10) + theme(plot.subtitle = element_text(size = 8.5), plot.title = element_text(face = "bold"))
+```
+
+```{r save}
+# Save tables.
+dir.create("nearest_survivor_output", showWarnings = FALSE)
+write.csv(loci, "nearest_survivor_output/loci.csv", row.names = FALSE)
+write.csv(tab_states, "nearest_survivor_output/genotype_survival.csv", row.names = FALSE)
+write.csv(res, "nearest_survivor_output/test_results.csv", row.names = FALSE)
+write.csv(win, "nearest_survivor_output/genome_window_scores.csv", row.names = FALSE)
+write.csv(loci_t, "nearest_survivor_output/loci_vs_background.csv", row.names = FALSE)
+```
+
+## Methods
+
+Diagnostic SNPs within ±`r HALF_WINDOW / 1e3` kb of each field GWAS locus (FDR < `r FDR_CUTOFF`) were kept; the rest of the genome was masked. Natural plants with a whole-genome hybrid index below `r SET_B[1]` or above `r SET_B[2]` were excluded as parent-like; the remaining hybrids were split into F1-like and admixed hybrids (hybrid index `r SET_A[1]`–`r SET_A[2]`, set A) and backcrosses (set B). Test 1: for each hybrid, the Prevosti distance to its nearest F3 survivor, averaged over hybrids. Test 2: for each hybrid, the survival rate of the F3 plants with the same genotype at the locus (homozygous for either species or heterozygous, from the mean dosage over the window), averaged over hybrids. In both tests, the observed value was compared with `r N_DRAWS` random sets of `r length(surv)` F3 plants drawn from all F3 plants (one-sided). To check whether the loci differ from the rest of the genome, the Test 2 score (survival rate of the matching F3 genotype minus the overall survival rate, averaged over hybrids) was computed in consecutive 1 Mb windows across the genome, and the mean score of the loci was compared with random sets of the same number of windows that do not overlap a locus.

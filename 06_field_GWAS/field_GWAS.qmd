@@ -1,0 +1,1135 @@
+---
+title: "B4: GWAS analysis of Arabis phenotypes"
+format: 
+  html:
+    toc: true
+    toc-depth: 3
+    toc-title: GWAS analysis steps
+    toc-location: left-body
+    self-contained: true
+---
+
+## General infos
+
+Due to the family structure of the population, the creation of a recombination map and subsequent QTL mapping were not possible. As an alternative, we decided to perform marker-trait-association analysis, accounting for the family structure within the F3 Arabis population.
+
+The genetic data was provided as a vcf file: *all_chr_final_GT_30PcMiss_GT.GT.vcf*
+
+The phenotypic data was provided in three separate files: *all_chr_final_GT_30PcMiss_Metadata.csv, Pheno_Block1to6.csv*, and *Pheno_season2_23_24.csv*.
+
+All result data are stored in data/GWAS/
+
+## Useful links
+
+[Tutorial for GEMMA](https://github.com/genetics-statistics/GEMMA)
+
+[Tutorial for PLINK](https://www.cog-genomics.org/plink2/)
+
+[Manual for R/qqman](https://cran.r-project.org/web/packages/qqman/qqman.pdf)
+
+## Load libraries
+
+```{r}
+#| label: load_libraries
+#| message: false
+#| warning: false
+#| paged-print: false
+
+library(ggplot2)
+library(dplyr)
+library(readr)
+library(tibble)
+library(tidyr)
+library(here)
+library(bedr)
+library(ggplot2)
+library(here)
+library(qqman)
+
+```
+
+## Prepare the data
+
+### Load data
+
+```{r}
+#| label: read_geno_data
+#| message: false
+#| warning: false
+#| paged-print: false
+
+#load genotype data
+vcf <- read.vcf(here("./Data/all_chr_final_GT_30PcMiss.vcf"))
+
+vcf$vcf[1:10,1:12]
+
+```
+
+```{r}
+#| label: read_pheno_data
+#| echo: true
+#| message: false
+#| warning: false
+#| paged-print: false
+
+#load phenotype data
+
+pheno <- read.csv(here("./Data/Pheno_Block1to6.csv"))
+
+head(pheno)
+
+
+surv <- read.csv(here("./Data/all_chr_final_GT_30PcMiss_Metadata.csv"))
+
+surv <- surv %>% 
+  rename(ID = samp,
+         survival_x = pop)
+
+head(surv)
+
+
+pheno_season2 <- read.csv(here("./Data/Pheno_season2_23_24.csv"))
+
+pheno_season2 <- pheno_season2 %>% 
+  rename(ID = NewID) %>% 
+  mutate(ID = as.character(ID))
+
+head(pheno_season2)
+```
+
+```{r}
+#Create a joined phenotype file
+
+pheno_all <- pheno %>% 
+  full_join(surv, by = "ID") %>% 
+  full_join(pheno_season2, by = "ID") 
+
+head(pheno_all)
+
+#write.csv(pheno_all, here("./Data/All_pheno_20260608.csv"))
+
+
+```
+
+### Clean up sample IDs
+
+For a successful GWAS run with GEMMA it is necessary that the sample IDs are identical. For that naming of the samples in genotype and phenotype files had to be compared, duplicates identified, weird naming corrected, the order adjusted, and IDs only present in either one of the files removed. Unfortunately, this had to be done mostly by hand since there was no pattern.
+
+```{r}
+#save sample IDs in genotype df
+
+vcf_ids <- colnames(vcf$vcf)[10:ncol(vcf$vcf)]
+
+vcf_ids_df <- data.frame(
+  ID = vcf_ids,
+  vcf_ids = vcf_ids)
+
+head(vcf_ids_df)
+
+
+
+#save sample IDs in phenotype df
+
+pheno_ids <- pheno_all$ID
+
+head(pheno_ids)
+
+```
+
+### Adjust sample IDs in genotype vcf file
+
+Based on comparisons I could identify sample IDs that were trouble in one of the above mentioned cases. The following IDs had to be removed from the vcf file.
+
+```{r}
+# list of sample names that should be removed from the vcf file
+vcf_rm <- c("1L7", "1S9", "1Y7", "1Z5", "2A3", "2A9", "2C18", "2D5", "2D14", "2F7", "2F9", "2G2", "2H12", "2Q1", "3A17", "3C3", "3R6",
+            "3W4", "4J20", "4W5", "4Z3", "5A2", "5A4", "5C7", "5F11", "5G10", "5G9", "5I3", "5J14", "5J16", "5J5", "5M9", "6M14",
+            "6M6", "6N10", "6N18", "6N7", "6O17", "6S11", "LOB1", "LOB2", "LOB3", "LOBF1_1", "LOBF1_3", "LOBF1_5", "LOBF1_6",
+            "Nem10", "P169", "P347", "P386", "P98", "P99", "Sag69")
+
+#writeLines(vcf_rm, here("./Data/vcf_samples_rm.txt")) 
+
+```
+
+``` bash
+#adjust vcf file to the sample IDs also present in the phenotype files
+#samples IDs to remove: vcf_samples_rm.txt
+
+#module load 
+module load bio/BCFtools/1.19-GCC-13.2.0
+
+#number of variants in vcf file
+grep -v "^#" all_chr_final_GT_30PcMiss.vcf | wc -l
+# -->39107
+
+#number of columns in vcf file, 9 are fixed (CHROM, POS, ID, REF, ALT, QUAL, FILTER, INFO, FORMAT)
+grep "^#CHROM" all_chr_final_GT_30PcMiss.vcf | awk '{print NF}' 
+# -->667
+
+#remove IDs that have no phenotype from the vcf file
+bcftools view -S ^data/GWAS/GWAS/vcf_samples_rm.txt all_chr_final_GT_30PcMiss.vcf -Oz -o data/GWAS/data/adjusted_data/all_chr_final_GT_30PcMiss_filtered.vcf.gz
+
+#check number of IDs again
+bcftools query -l all_chr_final_GT_30PcMiss_filtered.vcf.gz | wc -l
+# -->605
+```
+
+```{r}
+#| label: adjustedVCF
+#read adjusted vcf file
+vcf.adjusted <- read.vcf(here("./Data/GWAS/all_chr_final_GT_30PcMiss_filtered.vcf.gz"))
+
+#extract only genotype matrix
+vcf.adjusted1 <- vcf.adjusted$vcf %>% 
+  select(CHROM, POS, ID, REF, ALT, FORMAT, 10:ncol(.))
+```
+
+### Adjust sample IDs in phenotype files
+
+In the phenotype file the main issue was wrong naming of samples. Often sample IDs only had to be slightly adjusted by adding a "*\_*" or removing a "*0*". For example "*1_L03"* was called *"1_L3"* in the genotype file and had to be renamed in the phenotype file.
+
+```{r}
+#remove vcf_rm from vcf_ids_df
+vcf_ids_df_filtered <- vcf_ids_df %>% 
+  filter(!ID %in% vcf_rm)
+        
+#filter survival data 
+surv_filtered <- surv %>% 
+  filter(!ID %in% vcf_rm)
+
+#write.table(surv_filtered, here("./Data/all_chr_final_GT_30PcMiss_Metadata_filtered.txt"), quote = F, row.names = F, col.names = T)         
+
+```
+
+```{r}
+#IDs that should be changed in the pheno_Block1to6.csv data frame
+id_changes <- data.frame(
+  old_ID = c("1_L03", "1_L07", "1_L08", "1_L09", "1_M04", "1_N09", "1_Q07", "1_R08", "1_S09", "1_T06", "1_U04", "1_V05", "1_V07", "1_V08", 
+             "1_W05", "1_X02", "1_X08", "1_Y05", "1_Y07", "1_Z05", "1_K18", "1_K20", "1_T15", "1_U12", "1_X19", "1_Y10", "1_Z07", "2_A20",
+             "2_D1", "2_I4", "2_K10", "3_D8", "3_R1", "3_T15", "3_T3", "3_T7", "3_U8", "3_V19", "4_H8", "4_K1",  
+             "5_J5", "6_N10", "6_N18", "6_O17"),
+  new_ID = c("1_L3", "1_L7", "1_L8", "1_L9", "1_M4", "1_N9", "1_Q7", "1_R8", "1_S9", "1_T6", "1_U4", "1_V5", "1_V7", "1_V8", "1_W5", "1_X2",
+             "1_X8", "1_Y5", "1_Y7", "1_Z5", "1K18", "1K20", "1T15", "1U12", "1X19", "1Y10", "1Z7", "2A20", "2D1", "2I4", "2K10",
+             "3D8", "3R1", "3T15", "3T3", "3T7", "3U8", "3V19", "4H8", "4K1", "5J5", "6N10", "6N18", "6O17"))
+
+#write.table(id_changes, here("./Data/IDs_changeInPheno.txt"), quote = F, row.names = F, col.names = T)         
+
+             
+             
+#change IDs in pheno file (Pheno_Block1to6.csv)              
+pheno_fixed <- pheno %>% 
+  left_join(id_changes, by = c("ID" = "old_ID")) %>% 
+  mutate(ID = coalesce(new_ID, ID)) %>%                                         #take new_ID if it exists instead of ID, otherwise take ID
+  select(-new_ID)                                                               #remove the helper column new_ID
+             
+#write.csv(pheno_fixed, here("./Data/Pheno_Block1to6_IDfixed_20260609.csv"))
+```
+
+```{r}
+#create new df with all phenotype data             
+pheno_all_fixed <- pheno_fixed %>% 
+  full_join(surv_filtered, by = "ID") %>% 
+  full_join(pheno_season2, by = "ID")   
+
+#filter new phenotype file according to IDs present in the vcf file (vcf_ids_df_filtered) and order according to vcf order
+pheno_all_filtered <- vcf_ids_df_filtered %>% 
+  select(ID) %>% 
+  left_join(pheno_all_fixed, by = "ID")
+
+#write.csv(pheno_all_filtered, here("./Data/Pheno_filtered_20260609.csv"))
+```
+
+```{r}
+#compare final phenotype IDs with genotype IDs
+all(pheno_all_filtered$ID == vcf_ids_df_filtered$ID) #check if ID order matches
+
+nrow(vcf_ids_df_filtered) #605
+nrow(pheno_all_filtered)  #605 
+
+setdiff(vcf_ids_df_filtered$ID, pheno_all_filtered$ID) #character(0)
+setdiff(pheno_all_filtered$ID, vcf_ids_df_filtered$ID) #character(0)
+
+```
+
+## Create PLINK files
+
+The program GEMMA needs PLINK binary files as genotype input files to run GWAS. It expects .fam/.bim/.bed files as genotype input data.
+
+### Create Miniconda environment
+
+``` bash
+#load the miniconda module
+module load lang/Miniconda3/  #version lang/Miniconda3/23.9.0-0
+module list
+
+#Create conda environment in a scratch directory
+conda create -p ./gemma_env
+
+#Activate the environment
+conda activate ./gemma_env
+
+#Inside the gemma_env install gemma from bioconda and conda-forge respiratories
+conda install -c conda-forge -c bioconda gemma
+gemma --help
+which gemma  #gemma
+
+conda install -c bioconda -c conda-forge plink
+plink --help
+which plink #plink
+
+#Export env setups for recreation
+conda env export | grep -v "^prefix: " > data/GWAS/gemma_env.yml
+```
+
+### Run PLINK
+
+``` bash
+#create environment again with yml.file within my directory
+conda env create \
+  --prefix data/GWAS/gemma_env \
+  -f gemma_env.yml
+
+conda activate data/GWAS/gemma_env
+
+#check active environmant
+conda info --envs
+which gemma
+which plink
+gemma --version #GEMMA 0.98.5 (2021-08-25) by Xiang Zhou, Pjotr Prins and team (C) 2012-2021
+plink --version #PLINK v1.9.0-b.8 64-bit (22 Oct 2024)
+
+
+#convert vcf file to PLINK files
+#GEMMA expects the genotype data to be in a PLINK binary format (.bed/.bim/.fam)
+#binary files are a compact way to store the same information
+#.bed = genotype matrix
+#.bim = SNP information, location in genome
+#.fam = individual information for each ID
+
+plink --vcf all_chr_final_GT_30PcMiss_filtered.vcf.gz --make-bed --out all_chr_final_GT_30PcMiss_filtered_GEMMA
+
+            PLINK v1.9.0-b.8 64-bit (22 Oct 2024) cog-genomics.org/plink/1.9/
+            (C) 2005-2024 Shaun Purcell, Christopher Chang   GNU General Public License v3
+            Logging to all_chr_final_GT_30PcMiss_filtered_GEMMA.log.
+            Options in effect:
+            --make-bed
+            --out all_chr_final_GT_30PcMiss_filtered_GEMMA
+            --vcf all_chr_final_GT_30PcMiss_filtered.vcf.gz
+
+            1547052 MB RAM detected; reserving 773526 MB for main workspace.
+            --vcf: all_chr_final_GT_30PcMiss_filtered_GEMMA-temporary.bed +
+            all_chr_final_GT_30PcMiss_filtered_GEMMA-temporary.bim +
+            all_chr_final_GT_30PcMiss_filtered_GEMMA-temporary.fam written.
+            39107 variants loaded from .bim file.
+            605 people (0 males, 0 females, 605 ambiguous) loaded from .fam.
+            Ambiguous sex IDs written to all_chr_final_GT_30PcMiss_filtered_GEMMA.nosex .
+            Using 1 thread (no multithreaded calculations invoked).
+            Before main variant filters, 605 founders and 0 nonfounders present.
+            Calculating allele frequencies... done.
+            Total genotyping rate is 0.99893.
+            39107 variants and 605 people pass filters and QC.
+            Note: No phenotypes present.
+            --make-bed to all_chr_final_GT_30PcMiss_filtered_GEMMA.bed +
+            all_chr_final_GT_30PcMiss_filtered_GEMMA.bim +
+            all_chr_final_GT_30PcMiss_filtered_GEMMA.fam ... done.
+
+#output files:
+all_chr_final_GT_30PcMiss_filtered_GEMMA.bed
+all_chr_final_GT_30PcMiss_filtered_GEMMA.fam
+all_chr_final_GT_30PcMiss_filtered_GEMMA.bim
+all_chr_final_GT_30PcMiss_filtered_GEMMA.log
+all_chr_final_GT_30PcMiss_filtered_GEMMA.nosex
+```
+
+### Check output files
+
+``` bash
+#check number of indv
+wc -l all_chr_final_GT_30PcMiss_filtered_GEMMA.fam  #--> 605
+
+#number of SNPs
+wc -l all_chr_final_GT_30PcMiss_filtered_GEMMA.bim  #--> 39107
+
+#check first indv of .fam
+head all_chr_final_GT_30PcMiss_filtered_GEMMA.fam 
+            1 1 0 0 0 -9
+            10 10 0 0 0 -9
+            102 102 0 0 0 -9
+            104 104 0 0 0 -9
+            106 106 0 0 0 -9
+            107 107 0 0 0 -9
+            108 108 0 0 0 -9
+            109 109 0 0 0 -9
+            110 110 0 0 0 -9
+            111 111 0 0 0 -9
+```
+
+## Create phenotype file for GWAS
+
+Again, I checked the ID order of the adjusted vcf file and compared the IDs with the phenotype file IDs to make sure that they are identical.
+
+Furthermore, GEMMA needs a phenotype input file without IDs and headers. These had to be removed.
+
+``` bash
+#ID order
+cut -d " " -f2 all_chr_final_GT_30PcMiss_filtered_GEMMA.fam | head
+        1
+        10
+        102
+        104
+        106
+        107
+        108
+        109
+        110
+        111
+        
+cut -d " " -f2 all_chr_final_GT_30PcMiss_filtered_GEMMA.fam > ID_order_GEMMA.txt
+```
+
+```{r}
+#check pheno IDs and GEMMA IDs order
+GEMMA.fam_order <- read.table(here("./Data/ID_order_GEMMA.txt"), header = F)
+colnames(GEMMA.fam_order) <- "ID"
+
+pheno_GEMMA <- GEMMA.fam_order %>% 
+  left_join(pheno_all_filtered, by = "ID")
+nrow(pheno_GEMMA)
+all(GEMMA.fam_order$ID == pheno_GEMMA$ID)
+
+```
+
+```{r}
+pheno4GEMMA <- pheno_all_filtered %>% 
+  select(ID, Bolt_order, leafarea_Oct22, surv_Feb23, Diam_mm, surv_june23, survival_x, Aug_23, Feb_24, X15_04_heightmm, X16_05_heightmm, sep23_diam_mm, apr_24_diam_mm) %>% 
+  mutate(survival_x = case_when(survival_x == "Surv" ~ 1,
+                              survival_x == "Nt.Surv" ~ 0,
+                              TRUE ~ -9)) %>% 
+  mutate(across(-ID, ~replace(., is.na(.), -9)))
+  
+#write.table(pheno4GEMMA %>% 
+#            select(-ID),
+#            here("./Data/phenotypes4GEMMA.txt"), row.names = FALSE, col.names = FALSE, quote = FALSE, sep = "\t")
+```
+
+Later on in the pipeline, after I run the GWAS for all traits and created boxplots for the results, I realised that there are a lot of zeros in the columns for height ("`X15_04_heightmm`" and "`X16_05_heightmm`") which were disturbing the visualisation and probably also the GWAS calculations. Therefore, I replaced these zeros with `-9` indicating `NAs` .
+
+```{r}
+#| label: pheno4GEMMA_adjusted4height
+pheno4GEMMA_adjusted4height <- pheno_all_filtered %>% 
+  select(ID, Bolt_order, leafarea_Oct22, surv_Feb23, Diam_mm, surv_june23, survival_x, Aug_23, Feb_24, X15_04_heightmm, X16_05_heightmm, sep23_diam_mm, apr_24_diam_mm) %>% 
+  mutate(survival_x = case_when(survival_x == "Surv" ~ 1,
+                                survival_x == "Nt.Surv" ~ 0,
+                                TRUE ~ -9)) %>% 
+  mutate(across(-ID, ~replace(., is.na(.), -9))) %>% 
+  mutate(X15_04_heightmm = ifelse(X15_04_heightmm == 0, -9, X15_04_heightmm)) %>% 
+  mutate(X16_05_heightmm = ifelse(X16_05_heightmm == 0, -9, X16_05_heightmm))
+
+#write.table(pheno4GEMMA_adjusted4height %>% 
+#            select(-ID),
+#            here("./Data/pheno4GEMMA_adjusted4height_20260722.txt"),
+#            row.names = FALSE,
+#            col.names = FALSE,
+#            quote = FALSE,
+#            sep = "\t")
+
+```
+
+``` bash
+#check again if phenotype data and genotype data align 
+wc -l phenotypes_GEMMA.txt #-->605
+wc -l all_chr_final_GT_30PcMiss_filtered_GEMMA.fam #-->605
+```
+
+## Calculate GEMMA kinship matrix
+
+Since the individuals in the F3 Arabis population are coming from several families they are not all independent from each other but to some extent related. The family structure can possibly influence the results, therefore, we need to take into account the pairwise relationship between individuals.
+
+``` bash
+#GEMMA kinship
+module load lang/Miniconda3/
+conda activate data/GWAS/gemma_env
+
+gemma -bfile ./data/adjusted_data/all_chr_final_GT_30PcMiss_filtered_GEMMA -p ./data/adjusted_data/phenotypes4GEMMA.txt -gk 1 -o kinship_v1
+
+#output dir: data/GWAS/output/
+#kinship_v1.cXX.txt
+#kinship_v1.log.txt
+```
+
+## Run GEMMA GWAS
+
+``` bash
+sbatch GEMMA_GWAS.sh
+
+GEMMA_GWAS.sh: 
+    # under this line, we can load any modules if necessary  
+    module load lang/Miniconda3/
+    conda activate data/GWAS/gemma_env
+    
+    #trait 1 = Bolt_order
+    gemma -bfile ./data/adjusted_data/all_chr_final_GT_30PcMiss_filtered_GEMMA -k ./output/kinship_v1.cXX.txt -p ./data/adjusted_data/phenotypes4GEMMA.txt -n 1 -lmm 4 -o trait1_GWAS
+    
+    #trait 2 = leafarea_Oct22
+    gemma -bfile ./data/adjusted_data/all_chr_final_GT_30PcMiss_filtered_GEMMA -k ./output/kinship_v1.cXX.txt -p ./data/adjusted_data/phenotypes4GEMMA.txt -n 2 -lmm 4 -o trait2_GWAS
+    
+    #trait 3 = surv_Feb23
+    gemma -bfile ./data/adjusted_data/all_chr_final_GT_30PcMiss_filtered_GEMMA -k ./output/kinship_v1.cXX.txt -p ./data/adjusted_data/phenotypes4GEMMA.txt -n 3 -lmm 4 -o trait3_GWAS
+    
+    #trait 4 = Diam_mm
+    gemma -bfile ./data/adjusted_data/all_chr_final_GT_30PcMiss_filtered_GEMMA -k ./output/kinship_v1.cXX.txt -p ./data/adjusted_data/phenotypes4GEMMA.txt -n 4 -lmm 4 -o trait4_GWAS
+    
+    #trait 5 = surv_june23
+    gemma -bfile ./data/adjusted_data/all_chr_final_GT_30PcMiss_filtered_GEMMA -k ./output/kinship_v1.cXX.txt -p ./data/adjusted_data/phenotypes4GEMMA.txt -n 5 -lmm 4 -o trait5_GWAS
+    
+    #trait 6 = survival_x
+    gemma -bfile ./data/adjusted_data/all_chr_final_GT_30PcMiss_filtered_GEMMA -k ./output/kinship_v1.cXX.txt -p ./data/adjusted_data/phenotypes4GEMMA.txt -n 6 -lmm 4 -o trait6_GWAS
+    
+    #trait 7 = Aug_23
+    gemma -bfile ./data/adjusted_data/all_chr_final_GT_30PcMiss_filtered_GEMMA -k ./output/kinship_v1.cXX.txt -p ./data/adjusted_data/phenotypes4GEMMA.txt -n 7 -lmm 4 -o trait7_GWAS
+    
+    #trait 8 = Feb_24
+    gemma -bfile ./data/adjusted_data/all_chr_final_GT_30PcMiss_filtered_GEMMA -k ./output/kinship_v1.cXX.txt -p ./data/adjusted_data/phenotypes4GEMMA.txt -n 8 -lmm 4 -o trait8_GWAS
+    
+    #trait 9 = X15_04_heightmm
+    gemma -bfile ./data/adjusted_data/all_chr_final_GT_30PcMiss_filtered_GEMMA -k ./output/kinship_v1.cXX.txt -p ./data/adjusted_data/phenotypes4GEMMA.txt -n 9 -lmm 4 -o trait9_GWAS
+    
+    #trait 10 = X16_05_heightmm
+    gemma -bfile ./data/adjusted_data/all_chr_final_GT_30PcMiss_filtered_GEMMA -k ./output/kinship_v1.cXX.txt -p ./data/adjusted_data/phenotypes4GEMMA.txt -n 10 -lmm 4 -o trait10_GWAS
+    
+    #trait 11 = sep23_diam_mm
+    gemma -bfile ./data/adjusted_data/all_chr_final_GT_30PcMiss_filtered_GEMMA -k ./output/kinship_v1.cXX.txt -p ./data/adjusted_data/phenotypes4GEMMA.txt -n 11 -lmm 4 -o trait11_GWAS
+    
+    #trait 12 = apr_24_diam_mm
+    gemma -bfile ./data/adjusted_data/all_chr_final_GT_30PcMiss_filtered_GEMMA -k ./output/kinship_v1.cXX.txt -p ./data/adjusted_data/phenotypes4GEMMA.txt -n 12 -lmm 4 -o trait12_GWAS
+
+
+#Example
+gemma -bfile ./data/adjusted_data/all_chr_final_GT_30PcMiss_filtered_GEMMA -k ./output/kinship_v1.cXX.txt -p ./data/adjusted_data/phenotypes4GEMMA.txt -n 1 -lmm 4 -o trait1_GWAS
+      GEMMA 0.98.5 (2021-08-25) by Xiang Zhou, Pjotr Prins and team (C) 2012-2021
+      Reading Files ... 
+      ## number of total individuals = 605
+      ## number of analyzed individuals = 605
+      ## number of covariates = 1
+      ## number of phenotypes = 1
+      ## number of total SNPs/var        =    39107
+      ## number of analyzed SNPs         =    39090
+      Start Eigen-Decomposition...
+      **** WARNING: Matrix G has 28 eigenvalues close to zero
+      pve estimate =0.0408576
+      se(pve) =0.0332258
+      ================================================== 100%
+      **** INFO: Done.
+      
+      
+#for the height traits "X15_04_heightmm" and "X16_05_heightmm" I used a different phenotype file, adjusted for zeros:
+
+    #trait 9 adjusted: X15_04_heightmm
+    gemma -bfile ./data/adjusted_data/all_chr_final_GT_30PcMiss_filtered_GEMMA -k ./output/kinship_v1.cXX.txt -p ./data/adjusted_data/pheno4GEMMA_adjusted4height_20260722.txt -n 9 -lmm 4 -o trait9_adj_GWAS
+    
+    #trait 10 adjusted: X16_05_heightmm
+    gemma -bfile ./data/adjusted_data/all_chr_final_GT_30PcMiss_filtered_GEMMA -k ./output/kinship_v1.cXX.txt -p ./data/adjusted_data/pheno4GEMMA_adjusted4height_20260722.txt -n 10 -lmm 4 -o trait10_adj_GWAS
+```
+
+## Manhattan plots
+
+### Phenotype 1: Bolting order
+
+```{r}
+#| label: Phenotype1
+#| warning: false
+#read all GWAS data
+gwas_1 <- read.table(here("./Data/GWAS/trait1_GWAS.assoc.txt"), header = T)
+
+#apply Benjamini-Hochberg false discovery rate (FDR) correction for multiple testing with a very low threshold of 0.3
+gwas_1$FDR <- p.adjust(gwas_1$p_wald, method="BH")
+
+min(gwas_1$FDR) > 0.3
+min(gwas_1$FDR)
+
+#check raw p-value for the FDR cutoff 
+gwas_1_fdr_cutoff <- max(gwas_1$p_wald[gwas_1$FDR < 0.3], na.rm = TRUE)
+
+#create manhattan plot
+manhattan(
+  gwas_1,
+  chr = "chr",
+  bp = "ps",
+  snp = "rs",
+  p = "p_wald",
+  main = "GWAS: Bolting order",
+  suggestiveline = -log10(gwas_1_fdr_cutoff),
+  genomewideline = -log10(0.05 / nrow(gwas_1)),
+)
+
+```
+
+For bolting order we can see three significant peaks for the set thresholds. One on chromosome 3, one on chromosome 4, and a last one on chromosome 8.
+
+```{r}
+#check top20 SNPs for bolding order
+gwas1_top20 <- gwas_1 %>% 
+  arrange(p_wald) %>% 
+  slice(1:20)%>% 
+  mutate(phenotype = "BoltingOrder")
+
+gwas1_top20
+
+#save top20 SNPs
+#write.csv(gwas1_top20, here("./Data/GWAS1_BoltOrder1_top20.csv"))
+
+```
+
+We can now look closer into the peaks and associated SNPs and investigate their allelic effects on the phenotype.
+
+```{r}
+#| warning: false
+#Peak on chr3:
+
+#extract the top20 SNPs for this peak  
+gwas1_top20_chr3 <- gwas_1 %>% 
+  filter(chr == "3") %>% 
+  arrange(p_wald) %>% 
+  slice(1:20)%>% 
+  mutate(phenotype = "BoltingOrder")
+#write.csv(gwas1_top20_chr3, here("./Data/GWAS1_BoltOrder1_peakChr3_top20.csv"))
+
+#extract the top SNP
+gwas1_top_chr3 <- gwas_1 %>% 
+  filter(chr == "3") %>% 
+  arrange(p_wald) %>% 
+  slice(1)
+
+gwas1_topSNP_chr3 <- gwas1_top_chr3
+
+gwas1_topSNP_chr3
+
+
+#combine genotypic data with phenotypic data
+gwas1_topSNP_chr3_df <- vcf.adjusted1 %>% 
+  filter(ID == gwas1_topSNP_chr3$rs) %>% 
+  pivot_longer(cols = 7:ncol(.),
+               names_to = "indv",
+               values_to = "genotype") %>% 
+  mutate(genotype1 = sub(":.*","",genotype)) %>% 
+  left_join(pheno_all_filtered, by = c("indv" = "ID")) %>% 
+  filter(genotype1 != ".")
+
+#plot phenotypic data of genotype groups
+ggplot(gwas1_topSNP_chr3_df, aes(genotype1, Bolt_order))+ #ordinal phenotype, so visualisation with boxplot is missleading 
+  geom_jitter(width = 0.15, alpha = 0.6, size = 2, height = 0.3) +
+  geom_violin(trim = FALSE, alpha = 0.3, width = 0.9, scale = "count") + #width prop to number of observ in each genotype group
+  scale_x_discrete(
+    labels = c(
+      "0/0" = "N/N", #ref allele = nemorensis, since reads were mapped against the nemorensis genome
+      "0/1" = "N/S",
+      "1/1" = "S/S")) +  #alternative allele 
+  labs(x = "Genotype", y = "Bolting order", title = paste0("Bolting order candidate SNP: ","chr ", gwas1_topSNP_chr3$chr, ", ", gwas1_topSNP_chr3$rs),
+       subtitle = paste0("β = ", gwas1_topSNP_chr3$beta, ", p = ", gwas1_topSNP_chr3$p_wald, ", FDR = ", gwas1_topSNP_chr3$FDR))+
+  scale_y_continuous(breaks = 1:4, labels = c("1 (first)", "2", "3", "4 (last)"))
+
+```
+
+```{r}
+#peak on chr4
+gwas1_top20_chr4 <- gwas_1 %>% 
+  filter(chr == "4") %>% 
+  arrange(p_wald) %>% 
+  slice(1:20)%>% 
+  mutate(phenotype = "BoltingOrder")
+#write.csv(gwas1_top20_chr4, here("./Data/GWAS1_BoltOrder1_peakChr4_top20.csv"))
+
+gwas1_top_chr4 <- gwas_1 %>% 
+  filter(chr == "4") %>% 
+  arrange(p_wald) %>% 
+  slice(1)
+
+gwas1_topSNP_chr4 <- gwas1_top_chr4
+gwas1_topSNP_chr4
+
+
+gwas1_topSNP_chr4_df <- vcf.adjusted1 %>% 
+  filter(ID == gwas1_topSNP_chr4$rs) %>% 
+  pivot_longer(cols = 7:ncol(.),
+               names_to = "indv",
+               values_to = "genotype") %>% 
+  mutate(genotype1 = sub(":.*","",genotype)) %>% 
+  left_join(pheno_all_filtered, by = c("indv" = "ID")) %>% 
+  filter(genotype1 != ".")
+
+
+ggplot(gwas1_topSNP_chr4_df, aes(genotype1, Bolt_order))+ #ordinal phenotype, so visualisation with boxplot is missleading 
+  geom_jitter(width = 0.15, alpha = 0.6, size = 2, height = 0.3) +
+  geom_violin(trim = FALSE, alpha = 0.3, width = 0.9, scale = "count") + #width prop to number of observ in each genotype group
+  scale_x_discrete(
+    labels = c(
+      "0/0" = "N/N", #ref allele = nemorensis, since reads were mapped against the nemorensis genome
+      "0/1" = "N/S",
+      "1/1" = "S/S")) + #alternative allele 
+  labs(x = "Genotype", y = "Bolting order", title = paste0("Bolting order candidate SNP: ","chr ", gwas1_topSNP_chr3$chr, ", ", gwas1_topSNP_chr3$rs),
+       subtitle = paste0("β = ", gwas1_topSNP_chr3$beta, ", p = ", gwas1_topSNP_chr3$p_wald, ", FDR = ", gwas1_topSNP_chr4$FDR))+
+  scale_y_continuous(breaks = 1:4, labels = c("1 (first)", "2", "3", "4 (last)"))
+
+
+```
+
+```{r}
+#peak on chr8
+gwas1_top20_chr8 <- gwas_1 %>% 
+  filter(chr == "8") %>% 
+  arrange(p_wald) %>% 
+  slice(1:20) %>% 
+  mutate(phenotype = "BoltingOrder")
+#write.csv(gwas1_top20_chr8, here("./Data/GWAS1_BoltOrder1_peakChr8_top20.csv"))
+
+gwas1_top_chr8 <- gwas_1 %>% 
+  filter(chr == "8") %>% 
+  arrange(p_wald) %>% 
+  slice(1)
+
+gwas1_topSNP_chr8 <- gwas1_top_chr8
+
+gwas1_topSNP_chr8
+
+gwas1_topSNP_chr8_df <- vcf.adjusted1 %>% 
+  filter(ID == gwas1_topSNP_chr8$rs) %>% 
+  pivot_longer(cols = 7:ncol(.),
+               names_to = "indv",
+               values_to = "genotype") %>% 
+  mutate(genotype1 = sub(":.*","",genotype)) %>% 
+  left_join(pheno_all_filtered, by = c("indv" = "ID")) %>% 
+  filter(genotype1 != ".")
+
+ggplot(gwas1_topSNP_chr8_df, aes(genotype1, Bolt_order))+ #ordinal phenotype, so visualisation with boxplot is missleading 
+  geom_jitter(width = 0.15, alpha = 0.6, size = 2, height = 0.3) +
+  geom_violin(trim = FALSE, alpha = 0.3, width = 0.9, scale = "count") + #width prop to number of observ in each genotype group
+  scale_x_discrete(
+    labels = c(
+      "0/0" = "N/N", #ref allele = nemorensis, since reads were mapped against the nemorensis genome
+      "0/1" = "N/S",
+      "1/1" = "S/S")) +  #alternative allele
+  labs(x = "Genotype", y = "Bolting order", title = paste0("Bolting order candidate SNP: ","chr ", gwas1_topSNP_chr8$chr, ", ", gwas1_topSNP_chr8$rs),
+       subtitle = paste0("β = ", gwas1_topSNP_chr8$beta, ", p = ", gwas1_topSNP_chr8$p_wald, ", FDR = ", gwas1_topSNP_chr8$FDR))+
+  scale_y_continuous(breaks = 1:4, labels = c("1 (first)", "2", "3", "4 (last)"))
+
+
+```
+
+### Phenotype 2: Leaf area in October 2022
+
+```{r}
+#| warning: false
+gwas_2 <- read.table(here("./Data/GWAS/trait2_GWAS.assoc.txt"), header = T)
+gwas_2$FDR <- p.adjust(gwas_2$p_wald, method="BH")
+
+min(gwas_2$FDR) > 0.3
+min(gwas_2$FDR) 
+#no sig SNPs
+
+manhattan(
+  gwas_2,
+  chr = "chr",
+  bp = "ps",
+  snp = "rs",
+  p = "p_wald",
+  main = "GWAS: leafarea_Oct22"
+)
+
+gwas2_top20 <- gwas_2 %>% 
+  arrange(p_wald) %>% 
+  slice(1:20)%>% 
+  mutate(phenotype = "LeafAreaOct22")
+
+gwas2_top20
+
+#write.csv(gwas2_top20, here("./Data/GWAS2_leafareaOct22_top20.csv"))
+
+```
+
+### Phenotype 3: Survival in February 2023 \[1/0\]
+
+```{r}
+#| warning: false
+gwas_3 <- read.table(here("./Data/GWAS/trait3_GWAS.assoc.txt"), header = T)
+gwas_3$FDR <- p.adjust(gwas_3$p_wald, method="BH")
+min(gwas_3$FDR) > 0.3
+min(gwas_3$FDR)
+#no sig SNPs
+
+manhattan(
+  gwas_3,
+  chr = "chr",
+  bp = "ps",
+  snp = "rs",
+  p = "p_wald",
+  main = "GWAS: surv_Feb23"
+)
+
+gwas3_top20 <- gwas_3 %>% 
+  arrange(p_wald) %>% 
+  slice(1:20)%>% 
+  mutate(phenotype = "survFeb23")
+
+gwas3_top20
+
+#write.csv(gwas3_top20, here("./Data/GWAS3_survFeb23_top20.csv"))
+
+```
+
+### Phenotype 4: Rosette diameter \[mm\]
+
+```{r}
+#| warning: false
+gwas_4 <- read.table(here("./Data/GWAS/trait4_GWAS.assoc.txt"), header = T)
+gwas_4$FDR <- p.adjust(gwas_4$p_wald, method="BH")
+
+min(gwas_4$FDR) > 0.3
+min(gwas_4$FDR)
+
+gwas_4_fdr_cutoff <- max(gwas_4$p_wald[gwas_4$FDR < 0.2], na.rm = TRUE)
+
+manhattan(
+  gwas_4,
+  chr = "chr",
+  bp = "ps",
+  snp = "rs",
+  p = "p_wald",
+  main = "GWAS: Diam_mm",
+  suggestiveline = -log10(gwas_4_fdr_cutoff),
+  genomewideline = -log10(0.05 / nrow(gwas_4)),
+)
+
+gwas4_top20 <- gwas_4 %>% 
+  arrange(p_wald) %>% 
+  slice(1:20)%>% 
+  mutate(phenotype = "Diam_mm")
+
+gwas4_top20
+
+#write.csv(gwas4_top20, here("./Data/GWAS4_Diammm_top20.csv"))
+```
+
+For diameter there are two SNP peaks detectable with a FDR \< 0.3. These are located on chromosomes 2 and 8.
+
+```{r}
+#| warning: false
+#peak on chr2 
+gwas4_top20_chr2 <- gwas_4 %>% 
+  filter(chr == "2") %>% 
+  arrange(p_wald) %>% 
+  slice(1:20)%>% 
+  mutate(phenotype = "Diam_mm")
+#write.csv(gwas4_top20_chr2, here("./Data/GWAS4_Diammm_peakChr2_top20.csv"))
+
+gwas4_top_chr2 <- gwas_4 %>% 
+  filter(chr == "2") %>% 
+  arrange(p_wald) %>% 
+  slice(1)
+
+gwas4_topSNP_chr2 <- gwas4_top_chr2
+
+gwas4_topSNP_chr2
+
+gwas4_topSNP_chr2_df <- vcf.adjusted1 %>% 
+  filter(ID == gwas4_topSNP_chr2$rs) %>% 
+  pivot_longer(cols = 7:ncol(.),
+               names_to = "indv",
+               values_to = "genotype") %>% 
+  mutate(genotype1 = sub(":.*","",genotype)) %>% 
+  left_join(pheno_all_filtered, by = c("indv" = "ID")) %>% 
+  filter(genotype1 != ".")
+
+ggplot(gwas4_topSNP_chr2_df, aes(genotype1, Diam_mm))+
+  geom_boxplot()+
+  geom_jitter(width = 0.15, alpha = 0.6, size = 2) +
+  scale_x_discrete(
+    labels = c(
+      "0/0" = "N/N", #ref allele = nemorensis, since reads were mapped against the nemorensis genome
+      "0/1" = "N/S",
+      "1/1" = "S/S")) +  #alternative allele = saggitata 
+  labs(x = "Genotype", y = "Diameter [mm]", title = paste0("Diam_mm candidate SNP: ","chr ", gwas4_topSNP_chr2$chr, ", ", gwas4_topSNP_chr2$rs),
+       subtitle = paste0("β = ", gwas4_topSNP_chr2$beta, ", p = ", gwas4_topSNP_chr2$p_wald, ", FDR = ", gwas4_topSNP_chr2$FDR))
+
+```
+
+```{r}
+#peak on chr8
+gwas4_top20_chr8 <- gwas_4 %>% 
+  filter(chr == "8") %>% 
+  arrange(p_wald) %>% 
+  slice(1:20)%>% 
+  mutate(phenotype = "Diam_mm")
+#write.csv(gwas4_top20_chr8, here("./Data/GWAS4_Diammm_peakChr8_top20.csv"))
+
+gwas4_top_chr8 <- gwas_4 %>% 
+  filter(chr == "8") %>% 
+  arrange(p_wald) %>% 
+  slice(1)
+
+gwas4_topSNP_chr8 <- gwas4_top_chr8
+
+gwas4_topSNP_chr8
+
+gwas4_topSNP_chr8_df <- vcf.adjusted1 %>% 
+  filter(ID == gwas4_topSNP_chr8$rs) %>% 
+  pivot_longer(cols = 7:ncol(.),
+               names_to = "indv",
+               values_to = "genotype") %>% 
+  mutate(genotype1 = sub(":.*","",genotype)) %>% 
+  left_join(pheno_all_filtered, by = c("indv" = "ID")) %>% 
+  filter(genotype1 != ".")
+
+ggplot(gwas4_topSNP_chr8_df, aes(genotype1, Diam_mm))+
+  geom_boxplot()+
+  geom_jitter(width = 0.15, alpha = 0.6, size = 2) +
+  scale_x_discrete(
+    labels = c(
+      "0/0" = "N/N", #ref allele = nemorensis, since reads were mapped against the nemorensis genome
+      "0/1" = "N/S",
+      "1/1" = "S/S")) +  #alternative allele = saggitata 
+  labs(x = "Genotype", y = "Diameter [mm]", title = paste0("Diam_mm candidate SNP: ","chr ", gwas4_topSNP_chr8$chr, ", ", gwas4_topSNP_chr8$rs),
+       subtitle = paste0("β = ", gwas4_topSNP_chr8$beta, ", p = ", gwas4_topSNP_chr8$p_wald, ", FDR = ", gwas4_topSNP_chr8$FDR))
+
+
+```
+
+### Phenotype 5: Survival in June 2023 \[1/0\]
+
+```{r}
+#| warning: false
+gwas_5 <- read.table(here("./Data/GWAS/trait5_GWAS.assoc.txt"), header = T)
+gwas_5$FDR <- p.adjust(gwas_5$p_wald, method="BH")
+
+min(gwas_5$FDR) > 0.3
+min(gwas_5$FDR)
+
+manhattan(
+  gwas_5,
+  chr = "chr",
+  bp = "ps",
+  snp = "rs",
+  p = "p_wald",
+  main = "GWAS: surv_june23"
+)
+
+gwas5_top20 <- gwas_5 %>% 
+  arrange(p_wald) %>% 
+  slice(1:20)%>% 
+  mutate(phenotype = "survJune23")
+
+gwas5_top20
+
+#write.csv(gwas5_top20, here("./Data/GWAS5_survJune23_top20.csv"))
+
+```
+
+### Phenotype 7: Survival in August 2023
+
+```{r}
+#| warning: false
+gwas_7 <- read.table(here("./Data/GWAS/trait7_GWAS.assoc.txt"), header = T)
+gwas_7$FDR <- p.adjust(gwas_7$p_wald, method="BH")
+
+min(gwas_7$FDR) > 0.3
+min(gwas_7$FDR)
+
+manhattan(
+  gwas_7,
+  chr = "chr",
+  bp = "ps",
+  snp = "rs",
+  p = "p_wald",
+  main = "GWAS: Aug_23"
+)
+
+gwas7_top20 <- gwas_7 %>% 
+  arrange(p_wald) %>% 
+  slice(1:20)%>% 
+  mutate(phenotype = "survAug23")
+
+gwas7_top20
+
+#write.csv(gwas7_top20, here("./Data/GWAS7_survAug23_top20.csv"))
+
+```
+
+### Phenotype 8: Survival in February 2024
+
+```{r}
+#| warning: false
+gwas_8 <- read.table(here("./Data/GWAS/trait8_GWAS.assoc.txt"), header = T)
+gwas_8$FDR <- p.adjust(gwas_8$p_wald, method="BH")
+min(gwas_8$FDR) > 0.2
+min(gwas_8$FDR)
+
+manhattan(
+  gwas_8,
+  chr = "chr",
+  bp = "ps",
+  snp = "rs",
+  p = "p_wald",
+  main = "GWAS: Feb_24"
+)
+
+gwas8_top20 <- gwas_8 %>% 
+  arrange(p_wald) %>% 
+  slice(1:20)%>% 
+  mutate(phenotype = "survFeb24")
+
+gwas8_top20
+
+#write.csv(gwas8_top20, here("./Data/GWAS8_survFeb24_top20.csv"))
+
+```
+
+### Phenotype 9: Plant height in April 2024 \[mm\]
+
+```{r}
+#| warning: false
+gwas_9 <- read.table(here("./Data/GWAS/trait9_adj_GWAS.assoc.txt"), header = T)
+gwas_9$FDR <- p.adjust(gwas_9$p_wald, method="BH")
+min(gwas_9$FDR) > 0.2
+min(gwas_9$FDR)
+
+manhattan(
+  gwas_9,
+  chr = "chr",
+  bp = "ps",
+  snp = "rs",
+  p = "p_wald",
+  main = "GWAS: X15_04_heightmm"
+)
+
+gwas9_top20 <- gwas_9 %>% 
+  arrange(p_wald) %>% 
+  slice(1:20)%>% 
+  mutate(phenotype = "X15_04_heightmm")
+
+gwas9_top20
+
+#write.csv(gwas9_top20, here("./Data/results/GWAS9_X15_04_heightmm_top20.csv"))
+
+
+
+```
+
+### Phenotype 10: Plant height in May 2024 \[mm\]
+
+```{r}
+#| warning: false
+gwas_10 <- read.table(here("./Data/GWAS/trait10_adj_GWAS.assoc.txt"), header = T)
+gwas_10$FDR <- p.adjust(gwas_10$p_wald, method="BH")
+min(gwas_10$FDR) > 0.2
+min(gwas_10$FDR)
+
+manhattan(
+  gwas_10,
+  chr = "chr",
+  bp = "ps",
+  snp = "rs",
+  p = "p_wald",
+  main = "GWAS: X16_05_heightmm"
+)
+
+gwas10_top20 <- gwas_10 %>% 
+  arrange(p_wald) %>% 
+  slice(1:20)%>% 
+  mutate(phenotype = "X16_05_heightmm")
+
+gwas10_top20
+
+#write.csv(gwas10_top20, here("./Data/results/GWAS10_X16_05_heightmm_top20.csv"))
+
+```
+
+### Phenotype 11: Rosette diameter in September 2023 \[mm\]
+
+```{r}
+#| warning: false
+gwas_11 <- read.table(here("./Data/GWAS/trait11_GWAS.assoc.txt"), header = T)
+gwas_11$FDR <- p.adjust(gwas_11$p_wald, method="BH")
+min(gwas_11$FDR) > 0.2
+min(gwas_11$FDR)
+
+manhattan(
+  gwas_11,
+  chr = "chr",
+  bp = "ps",
+  snp = "rs",
+  p = "p_wald",
+  main = "GWAS: sep23_diam_mm"
+)
+
+gwas11_top20 <- gwas_11 %>% 
+  arrange(p_wald) %>% 
+  slice(1:20)%>% 
+  mutate(phenotype = "sep23_diam_mm")
+
+gwas11_top20
+
+#write.csv(gwas11_top20, here("./Data/results/GWAS11_sep23_diam_mm_top20.csv"))
+
+
+```
+
+### Phenotype 12: Rosette diameter in April 2024 \[mm\]
+
+```{r}
+#| warning: false
+gwas_12 <- read.table(here("./Data/GWAS/trait12_GWAS.assoc.txt"), header = T)
+gwas_12$FDR <- p.adjust(gwas_12$p_wald, method="BH")
+min(gwas_12$FDR) > 0.2
+min(gwas_12$FDR)
+
+manhattan(
+  gwas_12,
+  chr = "chr",
+  bp = "ps",
+  snp = "rs",
+  p = "p_wald",
+  main = "GWAS: apr_24_diam_mm"
+)
+
+gwas12_top20 <- gwas_12 %>% 
+  arrange(p_wald) %>% 
+  slice(1:20)%>% 
+  mutate(phenotype = "apr_24_diam_mm")
+
+gwas12_top20
+
+#write.csv(gwas12_top20, here("./Data/results/GWAS12_apr_24_diam_mm_top20.csv"))
+
+
+```
+
+## Summary of significant SNPs
+
+There were only significant SNPs detectable for the phenotypes bolting order and diameter.
+
+```{r}
+gwas1_topSNP_chr3.1 <- gwas1_topSNP_chr3 %>% 
+  mutate(phenotype = "bolting_order",
+         GWAS_run = "GWAS 1")
+gwas1_topSNP_chr4.1 <- gwas1_topSNP_chr4 %>% 
+  mutate(phenotype = "bolting_order",
+         GWAS_run = "GWAS 1")
+gwas1_topSNP_chr8.1 <- gwas1_topSNP_chr8 %>% 
+  mutate(phenotype = "bolting_order",
+         GWAS_run = "GWAS 1")
+gwas4_topSNP_chr2.1 <- gwas4_topSNP_chr2 %>% 
+  mutate(phenotype = "Diam_mm",
+         GWAS_run = "GWAS 4")
+gwas4_topSNP_chr8.1 <- gwas4_topSNP_chr8 %>% 
+  mutate(phenotype = "Diam_mm",
+         GWAS_run = "GWAS 4")
+
+summary_topSNP <- gwas1_topSNP_chr3.1 %>% 
+  rbind(gwas1_topSNP_chr4.1,
+        gwas1_topSNP_chr8.1,
+        gwas4_topSNP_chr2.1,
+        gwas4_topSNP_chr8.1)
+
+summary_topSNP
+
+#write.csv(summary_topSNP, here("./Data/results/GWAS_Summary_sigSNPs.csv"))
+```

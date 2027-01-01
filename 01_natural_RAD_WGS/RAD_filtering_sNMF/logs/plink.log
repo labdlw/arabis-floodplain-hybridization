@@ -1,0 +1,15 @@
+PLINK v1.90b6.21 64-bit (19 Oct 2020)
+Options in effect:
+  --allow-extra-chr
+  --make-bed
+  --set-missing-ids
+  --vcf RAD_admix_base_goodindv_pruned.vcf
+
+Hostname: ramses4
+Working directory: data/radseq_data/processed_data_ref_genome_feb2025/bcftools_snp_calling/filtered_vcfs/filter_admixture_rad_only
+Start time: Wed Feb 25 15:03:48 2026
+
+Error: Unrecognized flag ('--set-missing-ids').
+For more information, try "plink --help <flag name>" or "plink --help | more".
+
+End time: Wed Feb 25 15:03:48 2026

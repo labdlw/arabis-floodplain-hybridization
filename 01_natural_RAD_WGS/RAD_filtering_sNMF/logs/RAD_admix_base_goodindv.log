@@ -1,0 +1,41 @@
+PLINK v1.90b6.21 64-bit (19 Oct 2020)
+Options in effect:
+  --allow-extra-chr
+  --double-id
+  --indep-pairwise 50 25 0.3
+  --out RAD_admix_base_goodindv
+  --set-missing-var-ids @:#
+  --vcf RAD_admix_base_goodindv_miss80_3meanDP60_maf05.recode.vcf.recode.vcf
+
+Hostname: ramses4
+Working directory: data/radseq_data/processed_data_ref_genome_feb2025/bcftools_snp_calling/filtered_vcfs/filter_admixture_rad_only
+Start time: Wed Aug 20 14:02:23 2025
+
+Random number seed: 1755691343
+1547825 MB RAM detected; reserving 773912 MB for main workspace.
+--vcf: RAD_admix_base_goodindv-temporary.bed +
+RAD_admix_base_goodindv-temporary.bim + RAD_admix_base_goodindv-temporary.fam
+written.
+56749 variants loaded from .bim file.
+56749 missing IDs set.
+270 people (0 males, 0 females, 270 ambiguous) loaded from .fam.
+Ambiguous sex IDs written to RAD_admix_base_goodindv.nosex .
+Using 1 thread (no multithreaded calculations invoked).
+Before main variant filters, 270 founders and 0 nonfounders present.
+Calculating allele frequencies... done.
+Total genotyping rate is 0.962761.
+56749 variants and 270 people pass filters and QC.
+Note: No phenotypes present.
+Pruned 7109 variants from chromosome 1, leaving 469.
+Pruned 5598 variants from chromosome 2, leaving 342.
+Pruned 6862 variants from chromosome 3, leaving 509.
+Pruned 7663 variants from chromosome 4, leaving 502.
+Pruned 5217 variants from chromosome 5, leaving 348.
+Pruned 5276 variants from chromosome 6, leaving 395.
+Pruned 6198 variants from chromosome 7, leaving 391.
+Pruned 9314 variants from chromosome 8, leaving 556.
+Pruning complete.  53237 of 56749 variants removed.
+Marker lists written to RAD_admix_base_goodindv.prune.in and
+RAD_admix_base_goodindv.prune.out .
+
+End time: Wed Aug 20 14:02:24 2025

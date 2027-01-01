@@ -1,0 +1,39 @@
+PLINK v1.90b6.21 64-bit (19 Oct 2020)
+Options in effect:
+  --bfile data/WGS_data/processed_data_masked_genome/gatk/genotypegvcfs_all_wgs_samples/filtered4admixture/filtered_maf01_q30_dp5-70_maxmiss20
+  --indep-pairwise 50 5 0.2
+  --out data/WGS_data/processed_data_masked_genome/gatk/genotypegvcfs_all_wgs_samples/filtered4admixture/ld_pruned
+
+Hostname: ramses4
+Working directory: data/WGS_data/processed_data_masked_genome/gatk/genotypegvcfs_all_wgs_samples/filtered4admixture
+Start time: Fri Nov 14 16:25:20 2025
+
+Random number seed: 1763133920
+1547052 MB RAM detected; reserving 773526 MB for main workspace.
+2183937 variants loaded from .bim file.
+208 people (0 males, 0 females, 208 ambiguous) loaded from .fam.
+Ambiguous sex IDs written to
+data/WGS_data/processed_data_masked_genome/gatk/genotypegvcfs_all_wgs_samples/filtered4admixture/ld_pruned.nosex
+.
+Using 1 thread (no multithreaded calculations invoked).
+Before main variant filters, 208 founders and 0 nonfounders present.
+Calculating allele frequencies... done.
+Total genotyping rate is 0.974557.
+2183937 variants and 208 people pass filters and QC.
+Note: No phenotypes present.
+Pruned 274257 variants from chromosome 1, leaving 19010.
+Pruned 206444 variants from chromosome 2, leaving 14568.
+Pruned 275696 variants from chromosome 3, leaving 19298.
+Pruned 285771 variants from chromosome 4, leaving 18654.
+Pruned 213536 variants from chromosome 5, leaving 15366.
+Pruned 203014 variants from chromosome 6, leaving 14236.
+Pruned 219439 variants from chromosome 7, leaving 15170.
+Pruned 365277 variants from chromosome 8, leaving 24201.
+Pruning complete.  2043434 of 2183937 variants removed.
+Marker lists written to
+data/WGS_data/processed_data_masked_genome/gatk/genotypegvcfs_all_wgs_samples/filtered4admixture/ld_pruned.prune.in
+and
+data/WGS_data/processed_data_masked_genome/gatk/genotypegvcfs_all_wgs_samples/filtered4admixture/ld_pruned.prune.out
+.
+
+End time: Fri Nov 14 16:25:22 2025

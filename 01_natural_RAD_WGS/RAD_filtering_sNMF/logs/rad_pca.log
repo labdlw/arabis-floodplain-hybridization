@@ -1,0 +1,32 @@
+PLINK v1.90b6.21 64-bit (19 Oct 2020)
+Options in effect:
+  --allow-extra-chr
+  --double-id
+  --make-bed
+  --out rad_pca
+  --pca
+  --set-missing-var-ids @:#
+  --vcf RAD_admix_base_goodindv_pruned.fixed.vcf
+
+Hostname: ramses4
+Working directory: data/radseq_data/processed_data_ref_genome_feb2025/bcftools_snp_calling/filtered_vcfs/filter_admixture_rad_only
+Start time: Wed Feb 25 15:18:24 2026
+
+Random number seed: 1772029104
+1547052 MB RAM detected; reserving 773526 MB for main workspace.
+--vcf: rad_pca-temporary.bed + rad_pca-temporary.bim + rad_pca-temporary.fam
+written.
+3512 variants loaded from .bim file.
+270 people (0 males, 0 females, 270 ambiguous) loaded from .fam.
+Ambiguous sex IDs written to rad_pca.nosex .
+Using up to 191 threads (change this with --threads).
+Before main variant filters, 270 founders and 0 nonfounders present.
+Calculating allele frequencies... done.
+Total genotyping rate is 0.934879.
+3512 variants and 270 people pass filters and QC.
+Note: No phenotypes present.
+Relationship matrix calculation complete.
+--pca: Results saved to rad_pca.eigenval and rad_pca.eigenvec .
+--make-bed to rad_pca.bed + rad_pca.bim + rad_pca.fam ... done.
+
+End time: Wed Feb 25 15:18:24 2026

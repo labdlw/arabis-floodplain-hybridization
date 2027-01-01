@@ -1,0 +1,186 @@
+---
+title: "Are natural hybrids closer to F3 field survivors than expected by chance?"
+subtitle: "Nearest-survivor test in the survival-associated windows"
+date: today
+format:
+  html:
+    toc: true
+    code-fold: true
+    embed-resources: true
+execute:
+  warning: false
+  message: false
+---
+
+## Question
+
+Does survival in the field experiment reflect survival in nature? If it does, natural hybrids should be genetically closer to the F3 plants that survived in the field than to F3 plants taken at random.
+
+Only the genomic windows in which F3 survivors and F3 plants that died differ (chi-square test, Bonferroni-significant 10 kb windows) are used; the rest of the genome is masked.
+
+**Test.** For each natural hybrid, the genetic distance to its closest F3 survivor is recorded. The mean and median of these distances are compared with the same values computed against random sets of F3 plants (survivors and dead together) of the same size as the survivor group, repeated 500 times.
+
+## Settings
+
+```{r settings}
+# Folder holding the genotype and distance object and the hybrid-index table.
+DATA_DIR <- "."
+# Number of random draws.
+N_DRAWS <- 500
+# Hybrid-index ranges: set A (F1-like and admixed hybrids); set B (the other hybrids, i.e. backcrosses).
+# Plants outside SET_B look like a parental species and are excluded.
+SET_A <- c(0.30, 0.70)
+SET_B <- c(0.05, 0.95)
+# Seed so the random draws can be repeated.
+SEED <- 1
+# Packages.
+suppressPackageStartupMessages({ library(adegenet); library(ggplot2) })
+```
+
+## Data
+
+```{r data}
+# Distances and genotypes of all F3 plants and natural plants.
+pre <- readRDS(file.path(DATA_DIR, "precomputed.rds"))
+# Prevosti distance (0 = identical, 1 = opposite homozygotes) computed on the survival-window SNPs only.
+D <- pre$D_prev_win
+# F3 survivors, F3 plants that died, all F3 plants.
+surv <- pre$survivors
+dead <- pre$non_survivors
+f3 <- c(surv, dead)
+# Sample sizes.
+knitr::kable(data.frame(Group = c("F3 survivors", "F3 dead", "Natural plants", "SNPs in survival windows", "SNPs in total"),
+                        N = c(length(surv), length(dead), length(pre$hybrids), sum(pre$in_window), length(pre$in_window))),
+             caption = "Plants and SNPs.")
+```
+
+## Natural plants tested
+
+Natural plants that look like *A. sagittata* or *A. nemorensis* are excluded. The remaining hybrids are split into two groups that do not overlap: F1-like and admixed hybrids (set A) and the other hybrids, which are backcrosses (set B).
+
+```{r sets}
+# Whole-genome hybrid index (0 = A. nemorensis, 1 = A. sagittata) of the natural plants.
+hi <- read.delim(file.path(DATA_DIR, "individuals_kept.tsv"))[, c("sample", "HI")]
+hi <- hi[hi$sample %in% pre$hybrids, ]
+# The three groups.
+in_a <- hi$HI >= SET_A[1] & hi$HI <= SET_A[2]
+in_b <- hi$HI >= SET_B[1] & hi$HI <= SET_B[2] & !in_a
+sets <- list("A: F1-like and admixed hybrids" = hi$sample[in_a], "B: backcross hybrids" = hi$sample[in_b])
+# Table of every natural plant and its group.
+hi$Group <- ifelse(in_a, "A", ifelse(in_b, "B", "excluded (parent-like)"))
+knitr::kable(hi[order(hi$HI), ], digits = 3, row.names = FALSE,
+             caption = paste0("Set A: hybrid index ", SET_A[1], "–", SET_A[2], " (n = ", length(sets[[1]]),
+                              "); set B: other hybrids with hybrid index ", SET_B[1], "–", SET_B[2], " (n = ", length(sets[[2]]), ")."))
+```
+
+## Test
+
+```{r test}
+# Same random sets of F3 plants for every group, drawn once.
+set.seed(SEED)
+draws <- replicate(N_DRAWS, sample(f3, length(surv)), simplify = FALSE)
+# Nearest-plant distance of each natural plant to a set of F3 plants.
+nearest <- function(plants, set) apply(D[plants, set, drop = FALSE], 1, min)
+# Observed and expected values for one group.
+run <- function(plants, group) {
+  obs <- nearest(plants, surv)
+  null <- t(sapply(draws, function(s) { nn <- nearest(plants, s); c(mean = mean(nn), median = median(nn)) }))
+  list(obs = data.frame(Group = group, Plant = plants, Nearest_survivor = obs),
+       null = data.frame(Group = group, null),
+       summary = data.frame(Group = group, N = length(plants),
+                            Mean_obs = mean(obs), Mean_expected = mean(null[, "mean"]),
+                            P_mean = (1 + sum(null[, "mean"] <= mean(obs))) / (N_DRAWS + 1),
+                            Median_obs = median(obs), Median_expected = mean(null[, "median"]),
+                            P_median = (1 + sum(null[, "median"] <= median(obs))) / (N_DRAWS + 1)))
+}
+res <- Map(run, sets, names(sets))
+obs <- do.call(rbind, lapply(res, `[[`, "obs"))
+null <- do.call(rbind, lapply(res, `[[`, "null"))
+summ <- do.call(rbind, lapply(res, `[[`, "summary")); rownames(summ) <- NULL
+```
+
+## Results
+
+```{r results}
+knitr::kable(summ, digits = 3,
+             caption = paste0("Distance to the nearest F3 survivor. Expected: mean over ", N_DRAWS,
+                              " random sets of ", length(surv), " F3 plants. P: one-sided, share of random sets with a value as small or smaller."))
+```
+
+```{r fig-observed, fig.width = 9, fig.height = 4}
+# Distribution of the nearest-survivor distance, one panel per group, with mean and median printed.
+lab_o <- setNames(paste0(summ$Group, " (n = ", summ$N, ")\nmean = ", sprintf("%.3f", summ$Mean_obs),
+                         ", median = ", sprintf("%.3f", summ$Median_obs)), summ$Group)
+obs$Panel <- lab_o[obs$Group]
+ggplot(obs, aes(Nearest_survivor)) +
+  geom_histogram(bins = 25, fill = "grey60", colour = "white") +
+  facet_wrap(~ Panel, scales = "free_y") +
+  labs(title = "Distance of each natural hybrid to its nearest F3 survivor",
+       subtitle = paste0("Prevosti distance on ", format(sum(pre$in_window), big.mark = ","),
+                         " SNPs in survival-associated windows (0 = identical genotypes)."),
+       x = "Distance to nearest F3 survivor", y = "Natural hybrids") +
+  theme_bw(base_size = 10) + theme(plot.subtitle = element_text(size = 8.5), plot.title = element_text(face = "bold"))
+```
+
+```{r fig-null, fig.width = 10, fig.height = 6.5}
+# Expected distribution of the mean and median (random F3 sets) with the observed value as a line.
+# Panel labels carry the group size, so the figure can be read on its own.
+lab <- setNames(paste0(summ$Group, " (n = ", summ$N, ")"), summ$Group)
+nl <- rbind(data.frame(Group = lab[null$Group], Statistic = "Mean", Value = null$mean),
+            data.frame(Group = lab[null$Group], Statistic = "Median", Value = null$median))
+ol <- rbind(data.frame(Group = lab[summ$Group], Statistic = "Mean", Value = summ$Mean_obs,
+                       Expected = summ$Mean_expected, P = summ$P_mean),
+            data.frame(Group = lab[summ$Group], Statistic = "Median", Value = summ$Median_obs,
+                       Expected = summ$Median_expected, P = summ$P_median))
+# Text printed in each panel: observed value, expected value and one-sided p-value.
+ol$Text <- sprintf("survivors: %.3f\nrandom F3: %.3f\np = %.3f", ol$Value, ol$Expected, ol$P)
+p_null <- ggplot(nl, aes(Value)) +
+  geom_histogram(bins = 30, fill = "grey75", colour = "white") +
+  geom_vline(data = ol, aes(xintercept = Value), colour = "firebrick", linewidth = 0.8) +
+  geom_label(data = ol, aes(x = Inf, y = Inf, label = Text), hjust = 1.05, vjust = 1.1,
+             size = 3, label.size = 0, fill = "white", alpha = 0.85) +
+  facet_grid(Statistic ~ Group, scales = "free") +
+  labs(title = "Are natural hybrids closer to F3 survivors than to random F3 plants?",
+       subtitle = paste0("Distance of each natural hybrid to its nearest F3 survivor (Prevosti distance, ",
+                         format(sum(pre$in_window), big.mark = ","), " SNPs in survival-associated windows), ",
+                         "summarised as mean and median over hybrids.\nNull: ", N_DRAWS, " random sets of ",
+                         length(surv), " plants drawn from all ", length(f3),
+                         " F3 plants. One-sided permutation p-value: share of random sets with a value as small or smaller."),
+       x = "Distance to nearest plant", y = "Random F3 sets",
+       caption = "Grey: random sets of F3 plants. Red line: F3 survivors. Red left of grey = natural hybrids closer to survivors than chance.") +
+  theme_bw(base_size = 10) +
+  theme(plot.subtitle = element_text(size = 8.5), plot.title = element_text(face = "bold"))
+p_null
+```
+
+## Data check
+
+Two features of the data matter for reading the test: how heterozygous the F3 plants are, and whether natural hybrids are near-identical to each other.
+
+```{r data-check}
+# Heterozygosity (share of SNPs with one copy of each allele) over all SNPs.
+G <- pre$genind_full@tab[, !duplicated(pre$genind_full@loc.fac)]
+het <- rowMeans(G == 1, na.rm = TRUE)
+knitr::kable(data.frame(Group = c("F3 survivors", "F3 dead", "Set A", "Set B"),
+                        Median_heterozygosity = c(median(het[surv]), median(het[dead]), median(het[sets[[1]]]), median(het[sets[[2]]])),
+                        Plants_over_95pct_heterozygous = c(sum(het[surv] > 0.95), sum(het[dead] > 0.95), sum(het[sets[[1]]] > 0.95), sum(het[sets[[2]]] > 0.95))),
+             digits = 3, caption = "Heterozygosity at the diagnostic SNPs (expected about 0.25 in an F3).")
+# Natural hybrids of set B that are near-identical in the survival windows.
+dn <- D[sets[[2]], sets[[2]]]
+pr <- which(dn < 0.02 & upper.tri(dn), arr.ind = TRUE)
+knitr::kable(data.frame(Plant_1 = rownames(dn)[pr[, 1]], Plant_2 = colnames(dn)[pr[, 2]], Distance = round(dn[pr], 4)),
+             caption = "Pairs of natural hybrids with distance < 0.02 in the survival windows.")
+```
+
+```{r save}
+# Save tables.
+dir.create("nearest_survivor_output", showWarnings = FALSE)
+write.csv(summ, "nearest_survivor_output/windows_test_summary.csv", row.names = FALSE)
+write.csv(obs, "nearest_survivor_output/windows_nearest_distances.csv", row.names = FALSE)
+# Figure as PNG.
+ggsave("nearest_survivor_output/windows_nearest_survivor_test.png", p_null, width = 10, height = 6.5, dpi = 300)
+```
+
+## Methods
+
+Genetic distances between natural hybrids and F3 plants were computed as Prevosti distances on the `r format(sum(pre$in_window), big.mark = ",")` diagnostic SNPs located in survival-associated windows (Bonferroni-significant chi-square tests of genotype frequencies between F3 survivors and dead plants); all other SNPs were masked. Natural plants with a whole-genome hybrid index below `r SET_B[1]` or above `r SET_B[2]` were excluded as parent-like; the remaining hybrids were split into F1-like and admixed hybrids (hybrid index `r SET_A[1]`–`r SET_A[2]`, set A) and backcrosses (set B). For each natural plant, the distance to its nearest F3 survivor was recorded, and the mean and median over plants were compared with `r N_DRAWS` random sets of `r length(surv)` F3 plants drawn from all F3 plants (one-sided test).

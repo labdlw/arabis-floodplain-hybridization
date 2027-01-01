@@ -1,0 +1,16 @@
+Unloading compiler/GCC/13.2.0 <aL>
+  Unloading dependent: bio/BCFtools/1.19-GCC-13.2.0
+  Unloading useless requirement: numlib/GSL/2.7-GCC-13.2.0
+    bio/HTSlib/1.19.1-GCC-13.2.0 tools/cURL/8.3.0-GCCcore-13.2.0
+    system/OpenSSL/1.1 tools/XZ/5.4.4-GCCcore-13.2.0
+    tools/bzip2/1.0.8-GCCcore-13.2.0 tools/binutils/2.40-GCCcore-13.2.0
+    lib/zlib/1.2.13-GCCcore-13.2.0 compiler/GCCcore/13.2.0
+Loading bio/BCFtools/1.19-GCC-13.2.0
+  Loading requirement: compiler/GCCcore/13.2.0 lib/zlib/1.2.13-GCCcore-13.2.0
+    tools/binutils/2.40-GCCcore-13.2.0 compiler/GCC/13.2.0
+    tools/bzip2/1.0.8-GCCcore-13.2.0 tools/XZ/5.4.4-GCCcore-13.2.0
+    system/OpenSSL/1.1 tools/cURL/8.3.0-GCCcore-13.2.0
+    bio/HTSlib/1.19.1-GCC-13.2.0 numlib/GSL/2.7-GCC-13.2.0
+Note: none of --samples-file, --ploidy or --ploidy-file given, assuming all sites are diploid
+[mpileup] 281 samples in 281 input files
+[mpileup] maximum number of reads per input file set to -d 250

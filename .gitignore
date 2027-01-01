@@ -1,0 +1,19 @@
+# data and large outputs are not tracked
+data/*
+!data/README.md
+*.vcf
+*.vcf.gz
+*.bam
+*.fastq.gz
+*.fq.gz
+*.rds
+*.RData
+*.Rdata
+*.rdb
+*.rdx
+.Rhistory
+.Rproj.user/
+*_cache/
+*_files/
+*.html
+.DS_Store

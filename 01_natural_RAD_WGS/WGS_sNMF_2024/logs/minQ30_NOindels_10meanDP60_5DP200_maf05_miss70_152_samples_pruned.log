@@ -1,0 +1,26 @@
+PLINK v1.90b6.21 64-bit (19 Oct 2020)
+Options in effect:
+  --bfile minQ30_NOindels_10meanDP60_5DP200_maf05_miss70_152_samples
+  --out minQ30_NOindels_10meanDP60_5DP200_maf05_miss70_152_samples_pruned
+  --recode vcf
+
+Hostname: ramses4
+Working directory: data/WGS_data/processed_data_masked_genome/gatk/genotypegvcfs_with_new_samples_2024/filter_for_admixture_pca
+Start time: Mon Jul 28 16:13:22 2025
+
+Random number seed: 1753712002
+1547825 MB RAM detected; reserving 773912 MB for main workspace.
+14817 variants loaded from .bim file.
+152 people (0 males, 0 females, 152 ambiguous) loaded from .fam.
+Ambiguous sex IDs written to
+minQ30_NOindels_10meanDP60_5DP200_maf05_miss70_152_samples_pruned.nosex .
+Using 1 thread (no multithreaded calculations invoked).
+Before main variant filters, 152 founders and 0 nonfounders present.
+Calculating allele frequencies... done.
+Total genotyping rate is 0.937264.
+14817 variants and 152 people pass filters and QC.
+Note: No phenotypes present.
+--recode vcf to
+minQ30_NOindels_10meanDP60_5DP200_maf05_miss70_152_samples_pruned.vcf ... done.
+
+End time: Mon Jul 28 16:13:22 2025

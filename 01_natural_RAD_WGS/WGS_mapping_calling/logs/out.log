@@ -1,0 +1,17 @@
+
+VCFtools - 0.1.16
+(C) Adam Auton and Anthony Marcketta 2009
+
+Parameters as interpreted:
+	--gzvcf data/WGS_data/processed_data_masked_genome/gatk/genotypegvcfs_all_wgs_samples/combined_all_wgs_samples.vcf.gz
+	--remove data/WGS_data/processed_data_masked_genome/gatk/genotypegvcfs_all_wgs_samples/high_missing_inds.txt
+	--recode-INFO-all
+	--maf 0.01
+	--max-meanDP 70
+	--min-meanDP 5
+	--minQ 30
+	--max-missing 0.8
+	--recode
+	--stdout
+
+Error: Can't determine file type of data/WGS_data/processed_data_masked_genome/gatk/genotypegvcfs_all_wgs_samples/combined_all_wgs_samples.vcf.gz
